@@ -9,11 +9,12 @@ set "LARP_DISPLAY_MODE=windowed"
 set "LARP_PRELOAD_THREADS=high"
 set "LARP_EXE=%~dp0target\release\larp.exe"
 set "LARP_GAME=%~dp0..\game_scarlett_master.exe"
+if exist "%~dp0game-path.txt" set /p LARP_GAME=<"%~dp0game-path.txt"
 set "LARP_LOGS=%LOCALAPPDATA%\larp\logs"
 if not exist "%LARP_LOGS%" mkdir "%LARP_LOGS%"
 for /f %%t in ('powershell.exe -NoProfile -Command "Get-Date -Format yyyyMMdd-HHmmss"') do set "LARP_LOG=%LARP_LOGS%\play-%%t.log"
 if not exist "%LARP_EXE%" echo Run Build.cmd first. & pause & exit /b 1
-if not exist "%LARP_GAME%" echo Put game_scarlett_master.exe in the folder above this one. & pause & exit /b 1
+if not exist "%LARP_GAME%" echo Game not found at %LARP_GAME%. Run trainer\Install.cmd to find it. & pause & exit /b 1
 echo Log: %LARP_LOG%
 "%LARP_EXE%" run "%LARP_GAME%" --execute --console series-x 2>&1 | powershell.exe -NoProfile -Command "$input | Tee-Object -FilePath $env:LARP_LOG"
 pause

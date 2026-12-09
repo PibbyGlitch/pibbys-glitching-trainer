@@ -32,7 +32,9 @@ larp keeps saves, settings, caches and logs in its own folder,
    git clone https://github.com/PibbyGlitch/pibbys-glitching-trainer Larp\trainer
    ```
 2. Install Rust from https://rustup.rs (larp picks its own version).
-3. Run `Larp\trainer\Install.cmd`.
+3. Run `Larp\trainer\Install.cmd`. It finds the game: next to the `Larp`
+   folder, else a `*CYBERLEEK*` folder on any drive, else it asks for the path.
+   The path is kept in `Larp\game-path.txt`; delete that file to search again.
 4. Run `Larp\Build.cmd` (the first build takes about 10 minutes).
 5. Run `Larp\Play-Test.cmd`.
 

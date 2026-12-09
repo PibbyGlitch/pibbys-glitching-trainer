@@ -43,7 +43,7 @@ function Unchanged {
 function Hide {
     $exclude = "$Larp\.git\info\exclude"
     $have = if (Test-Path $exclude) { Get-Content $exclude } else { @() }
-    $want = @('/' + (Split-Path $PSScriptRoot -Leaf) + '/') + (Ours | ForEach-Object { '/' + ($_ -replace '\\', '/') })
+    $want = @(('/' + (Split-Path $PSScriptRoot -Leaf) + '/'), '/game-path.txt') + (Ours | ForEach-Object { '/' + ($_ -replace '\\', '/') })
     $missing = $want | Where-Object { $have -notcontains $_ }
     if ($missing) { Add-Content $exclude $missing }
 }
@@ -54,7 +54,34 @@ function TakeOut {
     foreach ($rel in Ours) { Remove-Item (Join-Path $Larp $rel) -ErrorAction SilentlyContinue }
 }
 
+# The game's path, saved in larp's game-path.txt for Play-Test.cmd: the one saved before, else next to the larp
+# folder, else a *CYBERLEEK* folder on any drive (6 levels deep, Windows' own folders skipped), else asked for.
+function FindGame {
+    $exe = 'game_scarlett_master.exe'
+    $saved = "$Larp\game-path.txt"
+    if ((Test-Path $saved) -and (Test-Path ((Get-Content $saved -TotalCount 1).Trim()))) { return }
+    $found = Join-Path (Split-Path $Larp) $exe
+    if (-not (Test-Path $found)) {
+        $found = $null
+        $skip = 'Windows', 'Program Files', 'Program Files (x86)', 'ProgramData', '$Recycle.Bin', 'System Volume Information'
+        foreach ($drive in Get-PSDrive -PSProvider FileSystem | Where-Object { $null -ne $_.Used }) {
+            Write-Host "Looking for the CYBERLEEK game folder on $($drive.Root) ..."
+            $found = Get-ChildItem $drive.Root -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $skip -notcontains $_.Name } |
+                ForEach-Object { $_; Get-ChildItem $_.FullName -Directory -Recurse -Depth 4 -ErrorAction SilentlyContinue } |
+                Where-Object { $_.Name -like '*CYBERLEEK*' } |
+                ForEach-Object { Get-ChildItem $_.FullName -Filter $exe -File -Recurse -Depth 1 -ErrorAction SilentlyContinue } |
+                Select-Object -First 1 -ExpandProperty FullName
+            if ($found) { break }
+        }
+    }
+    if (-not $found) { $found = (Read-Host "Game not found. Paste the full path of $exe").Trim().Trim('"') }
+    if (-not $found -or -not (Test-Path $found)) { Finish "No game at '$found'. Nothing was changed." 1 }
+    Set-Content $saved $found -Encoding Default
+    Write-Host "Game: $found"
+}
+
 function Install {
+    FindGame
     Hide
     git -C $Larp apply --reverse --check $patch 2>$null
     if ($LASTEXITCODE -ne 0) {
