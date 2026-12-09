@@ -121,6 +121,24 @@ pub const ENTITY_ID_AT: usize = 0x9c;
 /// fourth row of a 4x4 matrix at 40h, whose second row (50h) is the forward axis the title's vehicle cheats use.
 pub const ENTITY_POSITION_AT: usize = 0x70;
 pub const ENTITY_FORWARD_AT: usize = 0x50;
+/// The side (m) of the cells of the map a position is kept by. The row at 70h is three floats, the metres from
+/// the corner of the entity's cell, and then that cell's x and y as two i16: the game's setter of a position
+/// (function 47 of a ped's table, 0x52ae150) divides by 32 and packs them so, and every ped and vehicle read
+/// that way was where the game had it (2026-12-09). Two entities' floats compare only inside one cell.
+const CELL: f32 = 32.0;
+
+/// Where `entity` is in the world.
+#[cfg(windows)]
+pub fn place(entity: usize) -> Option<[f32; 3]> {
+    let mut row = [0u8; 16];
+    if !read(entity + ENTITY_POSITION_AT, &mut row) {
+        return None;
+    }
+    let part = |i: usize| f32::from_le_bytes([row[i * 4], row[i * 4 + 1], row[i * 4 + 2], row[i * 4 + 3]]);
+    let cell = |i: usize| f32::from(i16::from_le_bytes([row[12 + i * 2], row[13 + i * 2]])) * CELL;
+    let at = [part(0) + cell(0), part(1) + cell(1), part(2)];
+    at.iter().all(|c| c.is_finite() && c.abs() < 1.0e6).then_some(at)
+}
 /// The size of a weather type and where its name's hash is (`imul rax, rax, 38h; mov eax, [rcx + rax]` in the
 /// pattern of [`Site::WeatherTypes`]).
 pub const WEATHER_TYPE_STRIDE: usize = 0x38;
@@ -612,10 +630,6 @@ static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static TICKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static INFO: std::sync::Mutex<Option<Info>> = std::sync::Mutex::new(None);
 static SAVED: std::sync::Mutex<Option<[f32; 3]>> = std::sync::Mutex::new(None);
-/// A position written over the player's for this many more frames.
-static WARP: std::sync::Mutex<Option<([f32; 3], u32)>> = std::sync::Mutex::new(None);
-/// Frames a teleport's position is written for.
-const WARP_FRAMES: u32 = 20;
 
 const CHEAT_HEALTH: u32 = 2;
 const CHEAT_VEHICLES: u32 = 7;
@@ -973,9 +987,8 @@ const ADD_EXPLOSION: (usize, [u8; 10]) = (0x3c0_4930, [0x56, 0x57, 0x48, 0x83, 0
 const EXPLOSION_SLOTS: usize = 0x764_5500;
 const EXPLOSION_SLOTS_COUNT: usize = 32;
 /// The player's position in the world's own frame, a copy the title keeps beside its globals. An entity's
-/// `+0x70` is measured from an origin that moves with the player in whole metres (a grenade thrown at local
-/// (-10, 0) blew up at (-900, 3840), 2026-12-08), and explosions take the world's frame: the difference
-/// between this and the player's `+0x70` is that origin.
+/// The game's copy of where the player is in the world: what [`place`] gives for its ped (a grenade thrown at
+/// (-10, 0) in its cell blew up at (-900, 3840), 2026-12-08; explosions take places in the world).
 const PLAYER_WORLD_AT: usize = 0x744_6540;
 /// The game's record of where a bullet landed, `(hit, shooter)`: the hit's first 16 bytes are the place, in
 /// the world's own frame, and its `+0x20` the handle of what it hit; the shooter is the ped that fired (the
@@ -1080,6 +1093,15 @@ static GRAVITY_KEPT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32
 /// A vector as the game's SIMD code reads it.
 #[repr(C, align(16))]
 struct Vector([f32; 4]);
+
+/// The game's own teleport of a ped, function 76 of a ped's table: `(ped, place in the world, heading, eight
+/// flags)`. Called as the game calls it at 0x1ffba5d (flags 0 1 0 1 0 1 1 1), with the -10 its caller at
+/// 0x1e18d90 passes for no heading (outside -pi..2 pi the ped is not turned). It moves the ped and all that
+/// keeps the ped's place beside the ped. Floats written into the ped alone held for a few frames and then the
+/// player was back where it had stood, 1 km and 3.8 km away alike (the user's teleports, 2026-12-09).
+const PED_TELEPORT: (usize, [u8; 15]) = (0x1ca_ad40, [0x48, 0x83, 0xec, 0x58, 0xc5, 0xf8, 0x28, 0x02, 0x8a, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00]);
+const PED_TELEPORT_SLOT: usize = 76 * 8;
+const NO_HEADING: f32 = -10.0;
 
 /// The game's setter of a vehicle's lock (`(lock component, state, 0, 0)`), as its key cloner calls it with 1
 /// on a car it opened; see `trainer_addons`.
@@ -1305,7 +1327,7 @@ impl Game {
                 })
             })
             .filter_map(|p| {
-                let at = Self::vector(p + ENTITY_POSITION_AT)?;
+                let at = place(p)?;
                 let d = ((at[0] - here[0]).powi(2) + (at[1] - here[1]).powi(2) + (at[2] - here[2]).powi(2)).sqrt();
                 (d <= BRAWL_RANGE).then_some((d, p))
             })
@@ -1363,7 +1385,30 @@ impl Game {
     }
 
     fn position(&self) -> Option<[f32; 3]> {
-        Self::vector(self.ped()? + ENTITY_POSITION_AT)
+        place(self.ped()?)
+    }
+
+    /// The player's ped moved to `to` in the world by the game's own teleport of a ped.
+    ///
+    /// # Safety
+    /// On the title's thread, from the deferred call.
+    unsafe fn teleport(&self, to: [f32; 3]) -> Result<(), String> {
+        let ped = self.ped().ok_or("no player yet")?;
+        if self.at(Site::PlayerVehicle).and_then(read_u64).is_some_and(|v| v > 0x10000) {
+            return Err("get out of the vehicle first".into());
+        }
+        let teleport = self.function(PED_TELEPORT).ok_or("not found in this game build")?;
+        let own = read_u64(ped).and_then(|table| read_u64(table as usize + PED_TELEPORT_SLOT));
+        if own != Some(teleport as u64) {
+            return Err("the player's ped is not the kind expected".into());
+        }
+        let place = Vector([to[0], to[1], to[2], 0.0]);
+        // SAFETY: the game's own function, checked by its first bytes and found in the ped's own table.
+        let teleport: unsafe extern "win64" fn(usize, *const Vector, f32, u8, u8, u8, u8, u8, u8, u8, u8) = unsafe { std::mem::transmute(teleport) };
+        // SAFETY: called as the game calls it, on its thread, with its live ped.
+        unsafe { teleport(ped, &place, NO_HEADING, 0, 1, 0, 1, 0, 1, 1, 1) };
+        jot(format_args!("teleport: to {to:?}, now at {:?}", self.position()));
+        Ok(())
     }
 
     fn forward(&self) -> Option<[f32; 3]> {
@@ -1476,7 +1521,7 @@ impl Game {
             Some(v) => {
                 let v = v as usize;
                 let id = read_u32(v + ENTITY_ID_AT).map_or("unreadable".into(), |id| format!("{id:#x}, kind {:#x}", id & KIND_MASK));
-                let at = Self::vector(v + ENTITY_POSITION_AT).map_or("none".into(), |a| format!("{:.1}, {:.1}, {:.1}", a[0], a[1], a[2]));
+                let at = place(v).map_or("none".into(), |a| format!("{:.1}, {:.1}, {:.1}", a[0], a[1], a[2]));
                 d.push(format!("player vehicle: {v:#x}, id {id}, at {at}"));
             }
         }
@@ -1540,7 +1585,7 @@ impl Game {
             .iter()
             .filter(|&&p| p != player)
             .filter_map(|&p| {
-                let at = Self::vector(p + ENTITY_POSITION_AT)?;
+                let at = place(p)?;
                 Some((((at[0] - here[0]).powi(2) + (at[1] - here[1]).powi(2) + (at[2] - here[2]).powi(2)).sqrt(), p))
             })
             .collect();
@@ -1710,7 +1755,7 @@ impl Game {
             HEALTH_FULL, HEALTH_DELTA, WANTED_POINTS_SET, WANTED_POINTS_MOST, WANTED_LEVEL_OF, WANTED_THRESHOLD,
             EVENT_NEW, THREAT_EVENT, POST_EVENT, MESSAGE_NEW, PED_POOL_REF, COMBAT_GET, VEHICLE_SPAWN, MODEL_INFO,
             TEXT_LOOKUP, DEFINITIONS, DEFINITION_OF, GIVE_WEAPON, GRAVITY_SET, VEHICLE_REPAIR, VEHICLE_PARTS_OF,
-            VEHICLE_PART_RESET, ADD_EXPLOSION, LOCK_SET,
+            VEHICLE_PART_RESET, ADD_EXPLOSION, LOCK_SET, PED_TELEPORT,
         )
     }
 
@@ -2365,7 +2410,8 @@ impl Game {
             }
             Action::TeleportSaved => {
                 let to = SAVED.lock().unwrap_or_else(|e| e.into_inner()).ok_or("no position saved yet")?;
-                *WARP.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, WARP_FRAMES));
+                // SAFETY: forwarded from this function's contract.
+                unsafe { self.teleport(to) }?;
                 Ok("teleported to the saved position".into())
             }
             Action::TeleportForward(metres) => {
@@ -2373,19 +2419,22 @@ impl Game {
                 let len = (fwd[0] * fwd[0] + fwd[1] * fwd[1]).sqrt().max(1.0e-3);
                 let d = metres as f32;
                 let to = [here[0] + fwd[0] / len * d, here[1] + fwd[1] / len * d, here[2] + 0.5];
-                *WARP.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, WARP_FRAMES));
+                // SAFETY: forwarded from this function's contract.
+                unsafe { self.teleport(to) }?;
                 Ok(format!("teleported {metres} m ahead"))
             }
             Action::TeleportMap => {
-                self.ped().ok_or("no player yet")?;
-                let said = crate::trainer_addons::travel_to_map(self.base, self.at(Site::PlayerVehicle))?;
+                let to = crate::trainer_addons::map_place(self.base)?;
+                // SAFETY: forwarded from this function's contract.
+                unsafe { self.teleport(to) }?;
+                crate::trainer_addons::travel_on(to);
                 if HEALTH_UPDATE.load(Relaxed) != 0 {
                     let until = std::time::Instant::now() + crate::trainer_addons::TRAVEL_GUARD;
                     let mut guard = FALL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
                     let before = guard.map_or_else(|| INVULNERABLE.swap(true, Relaxed), |(_, before)| before);
                     *guard = Some((until, before));
                 }
-                Ok(said)
+                Ok(format!("teleported above the map's cursor ({:.0}, {:.0}); you fall in unharmed", to[0], to[1]))
             }
             // SAFETY: forwarded from this function's contract.
             Action::Brawl => unsafe { self.brawl() },
@@ -2712,19 +2761,10 @@ impl Game {
             let info = unsafe { self.info() };
             *INFO.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
         }
-        // A teleport: the position written for some frames, so the game takes it.
-        let mut warp = WARP.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((to, left)) = *warp {
-            let written = self.ped().is_some_and(|ped| {
-                let at = ped + ENTITY_POSITION_AT;
-                // SAFETY: the player's ped, a live object of the game's; three floats of its position.
-                unsafe { std::ptr::copy_nonoverlapping(to.as_ptr().cast::<u8>(), at as *mut u8, 12) };
-                true
-            });
-            *warp = if left > 1 && written { Some((to, left - 1)) } else { None };
+        if let Some(to) = crate::trainer_addons::travel() {
+            // SAFETY: forwarded from this function's contract.
+            let _ = unsafe { self.teleport(to) };
         }
-        drop(warp);
-        crate::trainer_addons::travel(self.ped().map(|ped| ped + ENTITY_POSITION_AT), self.base + PLAYER_WORLD_AT);
         {
             let mut guard = FALL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
             let now = std::time::Instant::now();
@@ -2740,7 +2780,7 @@ impl Game {
         }
         crate::trainer_addons::player_gravity(self.ped(), self.gravity_signed());
         // SAFETY: forwarded from this function's contract; the setter is checked by its first bytes.
-        unsafe { crate::trainer_addons::key_cloner(self.base, self.ped().map(|ped| ped + ENTITY_POSITION_AT), self.function(LOCK_SET)) };
+        unsafe { crate::trainer_addons::key_cloner(self.base, self.position(), self.function(LOCK_SET)) };
         crate::trainer_addons::drive(self.at(Site::PlayerVehicle));
         // SAFETY: forwarded from this function's contract.
         unsafe { crate::trainer_addons::clothes::tick(self.base) };
@@ -2829,7 +2869,6 @@ fn refused(asked: &[Action]) -> bool {
     PLAYER_HEALTH.store(0, Relaxed);
     VEHICLE_INVULNERABLE.store(false, Relaxed);
     VEHICLE_HEALTH.store(0, Relaxed);
-    *WARP.lock().unwrap_or_else(|e| e.into_inner()) = None;
     crate::trainer_addons::stop();
     if !asked.is_empty() {
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = "not done: the game may be online (single player only)".into();
@@ -2848,7 +2887,6 @@ fn work_waits(frame: u64) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     QUEUE.try_lock().is_ok_and(|q| !q.is_empty())
         || frame.is_multiple_of(15)
-        || WARP.try_lock().is_ok_and(|w| w.is_some())
         || LOADING.try_lock().is_ok_and(|l| l.is_some())
         || GUN_TO_CARRY.try_lock().is_ok_and(|g| g.is_some())
         || (frame.is_multiple_of(30) && GRAVITY_KEPT.load(Relaxed) != i32::MIN)

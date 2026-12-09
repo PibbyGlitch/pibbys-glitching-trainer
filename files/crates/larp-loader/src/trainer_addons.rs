@@ -21,15 +21,10 @@
 //! kept was not found. The height there is not the ground's (it read 1.76, 0.5 or -0.39 all over the map, and
 //! a teleport to it put the player under the ground, 2026-12-09), so the player arrives well above the place
 //! and falls to it, kept from harm meanwhile ([`TRAVEL_GUARD`]).
-//! An entity's position is measured from an origin that moves with the player, 32 m at a time (seen at
-//! (-800, 192), (-1600, -1152), (-1632, -1152) and (-1216, -2400)), so the place is brought into that frame
-//! each frame it is written. The origin is first the player's place in the world's frame (a copy the game
-//! keeps) less its position; after that it is followed by what the game did to the position written last, for
-//! the copy is a frame late: read again while the origin moved, it sent the player on by the whole way once
-//! more each frame (the user, 2026-12-09: slung back and forth, and left above the airport).
-//! The origin comes to a place only once the game has brought that place in: at once 160 m away, not in 90
-//! frames 2.5 km or 3.8 km away (the trainer's log of the user's teleports, 2026-12-09). Let go before that
-//! 3.8 km away, the player was back where it started, so it is held until the origin has come, and then some.
+//! The player is moved by the game's own teleport of a ped (`trainer_actions`), and put back above the place
+//! a few more times while the place loads. Floats written into the ped's position did not do: they are metres
+//! from the corner of a 32 m cell the ped names beside them, and what else keeps the ped's place put the
+//! player back where it had stood once the writing stopped (the user, 2026-12-09: slung back each time).
 //!
 //! Key cloner (found 2026-12-09 on 1.0.2.1, from the routine the game runs when its own key cloner has
 //! opened a car, at image + 0x36f60c0, the one place the hash of `keycloner` is in its code): it sets the
@@ -141,36 +136,33 @@ pub fn player_gravity(ped: Option<usize>, gravity: Option<f32>) {
 /// The map's manager, and where it keeps the place in the world its cursor was last over.
 const MAP_MANAGER: usize = 0x74f_c260;
 const MAP_POINTED_AT: usize = 0x430;
-/// Frames the player is held over the place travelled to once the origin has come within [`TRAVEL_NEAR`] of
-/// it, the most frames it is waited for, and how far above the map's height (m) the player is held.
-const TRAVEL_FRAMES: u32 = 90;
-const TRAVEL_MOST: u32 = 1200;
-const TRAVEL_NEAR: f32 = 256.0;
+/// How far above the map's height (m) the player arrives, how many more times it is put back there while the
+/// place loads, and the frames between.
 const TRAVEL_ABOVE: f32 = 80.0;
+const TRAVEL_TIMES: u32 = 3;
+const TRAVEL_EVERY: u32 = 30;
 /// How long after it is let go the player is kept from harm: the fall.
 pub const TRAVEL_GUARD: std::time::Duration = std::time::Duration::from_secs(15);
-/// The step (m) the origin of positions moves by.
-const ORIGIN_STEP: f32 = 32.0;
 
-/// A place in the world's frame the player is being put at: the place, the origin last used with the position
-/// written then, frames left.
+/// A place the player is put back at while it loads: the place, the frames left.
 #[cfg(windows)]
-static TRAVEL: std::sync::Mutex<Option<([f32; 3], Option<([f32; 3], [f32; 3])>, u32)>> = std::sync::Mutex::new(None);
+static TRAVEL: std::sync::Mutex<Option<([f32; 3], u32)>> = std::sync::Mutex::new(None);
 
-/// The player sent to where the map's cursor was last; what the menu says.
+/// The place above where the map's cursor was last.
 #[cfg(windows)]
-pub fn travel_to_map(base: usize, player_vehicle: Option<usize>) -> Result<String, String> {
-    if player_vehicle.and_then(read_u64).is_some_and(|v| v > 0x10000) {
-        return Err("get out of the vehicle first".into());
-    }
+pub fn map_place(base: usize) -> Result<[f32; 3], String> {
     let manager = read_u64(base + MAP_MANAGER).filter(|m| *m > 0x10000).ok_or("the map is not there yet")?;
     let at = read_vec(manager + MAP_POINTED_AT).ok_or("the map is not there yet")?;
     if !at.iter().all(|v| v.is_finite() && v.abs() < 20_000.0) || (at[0] == 0.0 && at[1] == 0.0) {
         return Err("open the map and point at a place first".into());
     }
-    let to = [at[0], at[1], at[2] + TRAVEL_ABOVE];
-    *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, None, TRAVEL_MOST));
-    Ok(format!("teleporting above the map's cursor ({:.0}, {:.0}): held while the place loads, then you fall in unharmed", at[0], at[1]))
+    Ok([at[0], at[1], at[2] + TRAVEL_ABOVE])
+}
+
+/// The player, just sent to `to`, is to be put back there a few more times.
+#[cfg(windows)]
+pub fn travel_on(to: [f32; 3]) {
+    *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, TRAVEL_TIMES * TRAVEL_EVERY));
 }
 
 /// Whether the player is being held over a place travelled to.
@@ -179,37 +171,13 @@ pub fn travelling() -> bool {
     TRAVEL.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
-/// Each frame, on the game's thread: the player's position written while a place is travelled to.
-/// `position` is where the player's ped keeps its position, `world` the game's copy of it in the world's frame.
+/// Each frame, on the game's thread: the place the player is to be put back at now, when it is time.
 #[cfg(windows)]
-pub fn travel(position: Option<usize>, world: usize) {
+pub fn travel() -> Option<[f32; 3]> {
     let mut travel = TRAVEL.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((to, last, left)) = *travel else { return };
-    let (Some(position), Some(local)) = (position, position.and_then(read_vec)) else {
-        *travel = None;
-        return;
-    };
-    let steps = |by: f32| (by / ORIGIN_STEP).round() * ORIGIN_STEP;
-    let origin = match last {
-        // The origin moved by as many steps as the position is short of what was written.
-        Some((origin, written)) => [0, 1, 2].map(|i| origin[i] + steps(written[i] - local[i])),
-        None => match read_vec(world) {
-            Some(here) => [0, 1, 2].map(|i| steps(here[i] - local[i])),
-            None => {
-                *travel = None;
-                return;
-            }
-        },
-    };
-    // The place is in once the origin has come to it: the hold's last frames start then.
-    let near = (to[0] - origin[0]).abs() <= TRAVEL_NEAR && (to[1] - origin[1]).abs() <= TRAVEL_NEAR;
-    let left = if near { left.min(TRAVEL_FRAMES) } else { left };
-    if last.is_none_or(|(before, _)| before != origin) || left == 1 {
-        crate::trainer_actions::jot(format_args!("map teleport: to {to:?}, origin {origin:?}, near {near}, {left} frames left"));
-    }
-    let write = [0, 1, 2].map(|i| to[i] - origin[i]);
-    write_vec(position, write);
-    *travel = (left > 1).then_some((to, Some((origin, write)), left - 1));
+    let (to, left) = (*travel)?;
+    *travel = (left > 1).then_some((to, left - 1));
+    (left - 1).is_multiple_of(TRAVEL_EVERY).then_some(to)
 }
 
 /// The entity pools by type, a type's components, and where a vehicle's lock is among them.
@@ -234,8 +202,6 @@ const LOCK_STATES: u32 = 0x14;
 /// How near the player a car is unlocked (m), and how many frames between looks.
 const CLONER_REACH: f32 = 20.0;
 const CLONER_EVERY: u32 = 30;
-/// An entity's position, as `trainer_actions` has it.
-const POSITION_AT: usize = 0x70;
 
 #[cfg(windows)]
 static KEY_CLONER: AtomicBool = AtomicBool::new(false);
@@ -253,16 +219,16 @@ pub fn set_key_cloner(on: bool) -> String {
 }
 
 /// Each frame, on the game's thread: while the key cloner is on, the locked cars near the player unlocked by
-/// the game's own setter (`set`), as its key cloner does. `position` is where the player's position is kept.
+/// the game's own setter (`set`), as its key cloner does. `me` is where the player is in the world.
 ///
 /// # Safety
 /// On the title's thread; `set` is the game's setter of a lock, checked by its first bytes.
 #[cfg(windows)]
-pub unsafe fn key_cloner(base: usize, position: Option<usize>, set: Option<usize>) {
+pub unsafe fn key_cloner(base: usize, me: Option<[f32; 3]>, set: Option<usize>) {
     if !KEY_CLONER.load(Relaxed) || !CLONER_FRAME.fetch_add(1, Relaxed).is_multiple_of(CLONER_EVERY) {
         return;
     }
-    let (Some(me), Some(set)) = (position.and_then(read_vec), set) else { return };
+    let (Some(me), Some(set)) = (me, set) else { return };
     // SAFETY: the game's own function, checked by its first bytes.
     let set: unsafe extern "win64" fn(usize, u32, u32, u32) = unsafe { std::mem::transmute(set) };
     let Some(pool) = read_u64(base + ENTITY_POOLS + VEHICLE_TYPE * 8).filter(|p| *p > 0x10000) else { return };
@@ -285,7 +251,7 @@ pub unsafe fn key_cloner(base: usize, position: Option<usize>, set: Option<usize
             continue;
         }
         let entity = storage + i * size;
-        let near = read_vec(entity + POSITION_AT).is_some_and(|at| (0..3).map(|c| (at[c] - me[c]).powi(2)).sum::<f32>() <= CLONER_REACH * CLONER_REACH);
+        let near = crate::trainer_actions::place(entity).is_some_and(|at| (0..3).map(|c| (at[c] - me[c]).powi(2)).sum::<f32>() <= CLONER_REACH * CLONER_REACH);
         if !near {
             continue;
         }
