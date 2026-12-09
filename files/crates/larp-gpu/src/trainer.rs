@@ -50,6 +50,10 @@ pub enum Ask {
     TeleportMap,
     /// Whether a changed gravity pulls on the player too.
     GravityOnPlayer(bool),
+    /// Traffic driving its fastest while on.
+    MadDrivers(bool),
+    /// Cars kept sliding sideways while on.
+    SlipperyCars(bool),
     /// The two full peds nearest the player made to fight each other.
     Brawl,
     /// Everything the menu knows of the game written to `trainer-report.txt`.
@@ -150,6 +154,8 @@ enum Flag {
     ExplosiveRounds,
     /// A changed gravity pulls on the player too.
     GravityOnPlayer,
+    MadDrivers,
+    SlipperyCars,
 }
 
 /// A number the menu keeps and Left / Right change.
@@ -447,6 +453,8 @@ const PAGES: &[(&str, &[Line])] = &[
             Line::Do("Gravity back to 9.8", Ask::Gravity(GRAVITY_NORMAL)),
             Line::Toggle("Gravity affects player", Flag::GravityOnPlayer),
             Line::Do("Nearby peds brawl (test)", Ask::Brawl),
+            Line::Toggle("Carmageddon: mad drivers", Flag::MadDrivers),
+            Line::Toggle("Carmageddon: slippery cars", Flag::SlipperyCars),
         ],
     ),
     (
@@ -859,6 +867,8 @@ struct Trainer {
     clock_paused: bool,
     explosive_rounds: bool,
     gravity_on_player: bool,
+    mad_drivers: bool,
+    slippery_cars: bool,
     wanted: i32,
     /// The vehicle picked in the game's list.
     model: u32,
@@ -902,6 +912,8 @@ impl Trainer {
             clock_paused: false,
             explosive_rounds: false,
             gravity_on_player: true,
+            mad_drivers: false,
+            slippery_cars: false,
             wanted: 0,
             model: 0,
             give: 0,
@@ -943,6 +955,8 @@ impl Trainer {
             Flag::ClockPaused => self.clock_paused,
             Flag::ExplosiveRounds => self.explosive_rounds,
             Flag::GravityOnPlayer => self.gravity_on_player,
+            Flag::MadDrivers => self.mad_drivers,
+            Flag::SlipperyCars => self.slippery_cars,
         }
     }
 
@@ -979,6 +993,14 @@ impl Trainer {
             Flag::GravityOnPlayer => {
                 self.gravity_on_player = !self.gravity_on_player;
                 Self::ask(Ask::GravityOnPlayer(self.gravity_on_player));
+            }
+            Flag::MadDrivers => {
+                self.mad_drivers = !self.mad_drivers;
+                Self::ask(Ask::MadDrivers(self.mad_drivers));
+            }
+            Flag::SlipperyCars => {
+                self.slippery_cars = !self.slippery_cars;
+                Self::ask(Ask::SlipperyCars(self.slippery_cars));
             }
         }
         if KEPT.iter().any(|(_, f)| *f == flag) {

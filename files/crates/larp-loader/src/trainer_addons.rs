@@ -45,6 +45,21 @@
 //! What unlocks the game's own cloner (a mission gives it as an app of the phone) was not found, so the
 //! trainer does its work instead: the cars near the player are unlocked as a clone that went well does.
 //!
+//! Carmageddon (found 2026-12-09 on 1.0.2.1, from the data file the game names
+//! `common:/data/ai/VehicleDrivingStyles`): the game keeps 32 driving styles, numbered 0 to 30 and 32, in a
+//! table at image + 0x7c363b8, each 0x1a8 bytes of speeds, gaps and switches. A vehicle the game drives has
+//! component 0x11 of the description at image + 0xabbdfd0 (0x30e0 bytes), and at 0xcc8 of it the vehicle, a
+//! copy of its style, and the style's number (at 0x1b0 from there). Read live, traffic had style 0 (half
+//! speed, 5 m gaps, two switches no faster style has set), trains 21 and 22, and styles 1 to 9 are the fast
+//! ones: 7 is the fastest (full speed, 2 m gaps). The game's own setter (`(that part, number, force)`, at
+//! image + 0x8a3bd0, called with a number from 24 places) copies a style over a driver's, so the mad drivers
+//! are traffic given style 7 by it, and given style 0 back when turned off. What each number of a style
+//! means was not found (its fields are named by hashes only).
+//! Slippery cars: no grip or friction number was found (the names GTA V has for them are not in this game),
+//! so a car slides by its speed: each frame a car whose physics has a body is given back most of the
+//! sideways speed its tyres took from it since the frame before. Traffic far from the player has no body
+//! (2 of 123 vehicles had one, read live), so this reaches the player's car and the cars near it.
+//!
 //! Clothing (found 2026-12-08 on 1.0.2.1, from the game's own routine that changes a ped's clothes, at
 //! image + 0x1ad8510): see [`clothes`].
 
@@ -57,8 +72,9 @@ const PHYSICS_VEHICLE_AT: usize = 0x48;
 const PHYSICS_BODY_AT: usize = 0x20;
 /// A body's velocity, and the copy beside it.
 const BODY_VELOCITY_AT: [usize; 2] = [0xd0, 0x150];
-/// A vehicle's forward axis, the second row of its matrix.
+/// A vehicle's forward axis, the second row of its matrix, and its right axis, the first.
 const FORWARD_AT: usize = 0x50;
+const RIGHT_AT: usize = 0x40;
 
 /// For each level: the push added while the gas is held (m/s2), and the speed it stops at (m/s).
 pub const DRIVE_BOOST_LEVELS: [(f32, f32); 5] = [(8.0, 60.0), (15.0, 85.0), (25.0, 110.0), (40.0, 150.0), (60.0, 200.0)];
@@ -305,6 +321,138 @@ fn component(kinds: usize, kind: usize, index: usize, entity: usize) -> Option<u
     (read_u64(at + 8)? & !0xf == entity).then_some(at)
 }
 
+/// A driver among a vehicle's components, and in it the part the game's setter of a style takes: the
+/// vehicle, its style, and that style's number.
+const DRIVER_KIND: usize = 0x11;
+const DRIVER_STYLE_AT: usize = 0xcc8;
+const STYLE_NUMBER_AT: usize = 0x1b0;
+/// The style traffic has, the fastest one, and the first of the styles of trains, boats and aircraft.
+const CALM_STYLE: u32 = 0;
+const MAD_STYLE: u32 = 7;
+const OTHER_STYLES: u32 = 19;
+/// A vehicle's model info, the type in it, and the types that drive on roads (wheels, quad, motorbike).
+const MODEL_INFO_AT: usize = 0x20;
+const MODEL_TYPE_AT: usize = 0x1dc;
+const ROAD_TYPES: [u32; 3] = [0, 2, 7];
+/// How many frames between looks for drivers to madden.
+const MAD_EVERY: u32 = 30;
+/// How much of the sideways speed its tyres took a slippery car is given back, and the most taken in a frame
+/// (m/s) that counts as tyres: more is a wall or another car.
+const SLIDE_KEPT: f32 = 0.9;
+const SLIDE_MOST: f32 = 1.5;
+
+#[cfg(windows)]
+static MAD_DRIVERS: AtomicBool = AtomicBool::new(false);
+/// Set when the mad drivers are turned off, until they are calmed.
+#[cfg(windows)]
+static MAD_CALMING: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static MAD_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(windows)]
+static MAD_SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(windows)]
+static SLIPPERY: AtomicBool = AtomicBool::new(false);
+/// Each car with a body and its velocity the frame before.
+#[cfg(windows)]
+static SLIDES: std::sync::Mutex<Vec<(usize, [f32; 3])>> = std::sync::Mutex::new(Vec::new());
+
+/// The mad drivers turned on or off; what the menu says.
+#[cfg(windows)]
+pub fn set_mad_drivers(on: bool) -> String {
+    MAD_DRIVERS.store(on, Relaxed);
+    MAD_CALMING.store(!on, Relaxed);
+    MAD_SAID.store(0, Relaxed);
+    if on { "mad drivers on (untested): traffic drives its fastest" } else { "mad drivers off" }.into()
+}
+
+/// The slippery cars turned on or off; what the menu says.
+#[cfg(windows)]
+pub fn set_slippery(on: bool) -> String {
+    SLIPPERY.store(on, Relaxed);
+    SLIDES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    if on { "slippery cars on (untested)" } else { "slippery cars off" }.into()
+}
+
+/// The vehicles in use: each one's slot and entity.
+#[cfg(windows)]
+fn vehicles(base: usize) -> Vec<(usize, usize)> {
+    let Some(pool) = read_u64(base + ENTITY_POOLS + VEHICLE_TYPE * 8).filter(|p| *p > 0x10000) else { return Vec::new() };
+    let (Some(storage), Some(size), Some(count), Some(used)) = (read_u64(pool), read_u32(pool + 8), read_u32(pool + 0xc), read_u64(pool + 0x28)) else {
+        return Vec::new();
+    };
+    let mut slots = vec![0u8; count.min(4096) as usize * 4];
+    if !read(used, &mut slots) {
+        return Vec::new();
+    }
+    let live = |slot: &[u8]| u32::from_le_bytes([slot[0], slot[1], slot[2], slot[3]]) & 0x1_ffff == 0x1_ffff;
+    slots.chunks_exact(4).enumerate().filter(|(_, slot)| live(slot)).map(|(i, _)| (i, storage + i * size as usize)).collect()
+}
+
+/// Every so many frames, on the game's thread: while the mad drivers are on, each road vehicle the game
+/// drives given the fastest driving style by the game's own setter (`set`); once after they are turned off,
+/// those given the style traffic has.
+///
+/// # Safety
+/// On the title's thread; `set` is the game's setter of a driving style, checked by its first bytes.
+#[cfg(windows)]
+pub unsafe fn mad_drivers(base: usize, set: Option<usize>) {
+    let on = MAD_DRIVERS.load(Relaxed);
+    let due = if on { MAD_FRAME.fetch_add(1, Relaxed).is_multiple_of(MAD_EVERY) } else { MAD_CALMING.swap(false, Relaxed) };
+    let (true, Some(set)) = (due, set) else { return };
+    // SAFETY: the game's own function, checked by its first bytes.
+    let set: unsafe extern "win64" fn(usize, u32, u8) = unsafe { std::mem::transmute(set) };
+    for (i, vehicle) in vehicles(base) {
+        let road = read_u64(vehicle + MODEL_INFO_AT).and_then(|info| read_u32(info + MODEL_TYPE_AT)).is_some_and(|t| ROAD_TYPES.contains(&t));
+        if !road {
+            continue;
+        }
+        let Some(style) = component(base + VEHICLE_KINDS, DRIVER_KIND, i, vehicle).map(|d| d + DRIVER_STYLE_AT) else { continue };
+        let (Some(of), Some(now)) = (read_u64(style), read_u32(style + STYLE_NUMBER_AT)) else { continue };
+        let to = if on { MAD_STYLE } else { CALM_STYLE };
+        if of != vehicle || now == to || (on && now >= OTHER_STYLES) || (!on && now != MAD_STYLE) {
+            continue;
+        }
+        // SAFETY: as the game calls it on a driver, with a style of its own table.
+        unsafe { set(style, to, 0) };
+        if MAD_SAID.fetch_add(1, Relaxed) < 40 {
+            crate::trainer_actions::jot(format_args!("carmageddon: vehicle {i} driving style {now} -> {:?}", read_u32(style + STYLE_NUMBER_AT)));
+        }
+    }
+}
+
+/// Each frame, on the game's thread: while the slippery cars are on, each vehicle with a body given back
+/// most of the sideways speed it lost since the frame before.
+#[cfg(windows)]
+pub fn slippery(base: usize) {
+    if !SLIPPERY.load(Relaxed) {
+        return;
+    }
+    let mut slides = SLIDES.lock().unwrap_or_else(|e| e.into_inner());
+    let before = std::mem::take(&mut *slides);
+    for (_, vehicle) in vehicles(base) {
+        let Some(physics) = read_u64(vehicle + PHYSICS_AT).filter(|p| *p > 0x10000) else { continue };
+        let Some(body) = read_u64(physics + PHYSICS_BODY_AT).filter(|b| *b > 0x10000) else { continue };
+        if read_u64(physics + PHYSICS_VEHICLE_AT) != Some(vehicle) {
+            continue;
+        }
+        let (Some(right), Some(mut velocity)) = (read_vec(vehicle + RIGHT_AT), read_vec(body + BODY_VELOCITY_AT[0])) else { continue };
+        if !(0.9..1.1).contains(&dot(right, right).sqrt()) {
+            continue;
+        }
+        if let Some((_, last)) = before.iter().find(|(v, _)| *v == vehicle) {
+            let (was, now) = (dot(*last, right), dot(velocity, right));
+            let lost = was - now;
+            if was * now >= 0.0 && now.abs() < was.abs() && lost.abs() <= SLIDE_MOST {
+                velocity = [0, 1, 2].map(|i| velocity[i] + right[i] * lost * SLIDE_KEPT);
+                for at in BODY_VELOCITY_AT {
+                    write_vec(body + at, velocity);
+                }
+            }
+        }
+        slides.push((vehicle, velocity));
+    }
+}
+
 #[cfg(windows)]
 fn write(address: usize, bytes: &[u8]) {
     use windows_sys::Win32::System::{Diagnostics::Debug::WriteProcessMemory, Threading::GetCurrentProcess};
@@ -320,6 +468,8 @@ pub fn stop() {
     DRIVE_BOOST.store(0, Relaxed);
     GRAVITY_ON_PLAYER.store(true, Relaxed);
     *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    MAD_DRIVERS.store(false, Relaxed);
+    SLIPPERY.store(false, Relaxed);
 }
 
 /// Whether the addons have work on the game's thread every frame.
@@ -327,6 +477,9 @@ pub fn stop() {
 pub fn busy() -> bool {
     DRIVE_BOOST.load(Relaxed) > 0
         || KEY_CLONER.load(Relaxed)
+        || MAD_DRIVERS.load(Relaxed)
+        || MAD_CALMING.load(Relaxed)
+        || SLIPPERY.load(Relaxed)
         || !GRAVITY_ON_PLAYER.load(Relaxed)
         || clothes::waiting()
         || TRAVEL.try_lock().is_ok_and(|t| t.is_some())

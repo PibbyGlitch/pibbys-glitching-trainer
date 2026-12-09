@@ -484,6 +484,10 @@ pub enum Action {
     TeleportForward(i32),
     /// Whether a changed gravity pulls on the player too.
     GravityOnPlayer(bool),
+    /// Traffic given the game's fastest driving style while on.
+    MadDrivers(bool),
+    /// Cars kept sliding sideways while on.
+    SlipperyCars(bool),
     /// The player put where the map's cursor was last (a marker placed puts the cursor on it).
     TeleportMap,
     /// The two full peds nearest the player made to fight each other (a test of the riot's call).
@@ -1107,6 +1111,10 @@ const NO_HEADING: f32 = -10.0;
 /// as where the place is not loaded.
 const GROUND_HEIGHT: (usize, [u8; 12]) = (0xfd_ba70, [0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x08, 0x0e, 0x00, 0x00]);
 const NO_GROUND: f32 = 20.0;
+/// The game's setter of a driver's driving style (`(the driver's style part, number, force)`), which copies
+/// the style of that number over the driver's; see `trainer_addons`.
+const STYLE_SET: (usize, [u8; 17]) =
+    (0x8a_3bd0, [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xce, 0x89, 0xd1, 0x44, 0x89, 0xc3, 0x89, 0xd7]);
 /// How far above the ground it stands on a ped's place is (m).
 const PED_STANDS: f32 = 1.0;
 
@@ -1789,7 +1797,7 @@ impl Game {
             HEALTH_FULL, HEALTH_DELTA, WANTED_POINTS_SET, WANTED_POINTS_MOST, WANTED_LEVEL_OF, WANTED_THRESHOLD,
             EVENT_NEW, THREAT_EVENT, POST_EVENT, MESSAGE_NEW, PED_POOL_REF, COMBAT_GET, VEHICLE_SPAWN, MODEL_INFO,
             TEXT_LOOKUP, DEFINITIONS, DEFINITION_OF, GIVE_WEAPON, GRAVITY_SET, VEHICLE_REPAIR, VEHICLE_PARTS_OF,
-            VEHICLE_PART_RESET, ADD_EXPLOSION, LOCK_SET, PED_TELEPORT, GROUND_HEIGHT,
+            VEHICLE_PART_RESET, ADD_EXPLOSION, LOCK_SET, PED_TELEPORT, GROUND_HEIGHT, STYLE_SET,
         )
     }
 
@@ -2488,6 +2496,11 @@ impl Game {
                 Ok(crate::trainer_addons::set_key_cloner(on))
             }
             Action::GravityOnPlayer(on) => Ok(crate::trainer_addons::set_gravity_on_player(on)),
+            Action::MadDrivers(on) => {
+                self.function(STYLE_SET).ok_or("not found in this game build")?;
+                Ok(crate::trainer_addons::set_mad_drivers(on))
+            }
+            Action::SlipperyCars(on) => Ok(crate::trainer_addons::set_slippery(on)),
             Action::Clothes(what, index) => {
                 let near: Vec<usize> = self
                     .nearest(&self.peds().unwrap_or_default(), self.position(), crate::trainer_addons::clothes::NEARBY)
@@ -2821,6 +2834,9 @@ impl Game {
         // SAFETY: forwarded from this function's contract; the setter is checked by its first bytes.
         unsafe { crate::trainer_addons::key_cloner(self.base, self.position(), self.function(LOCK_SET)) };
         crate::trainer_addons::drive(self.at(Site::PlayerVehicle));
+        // SAFETY: forwarded from this function's contract; the setter is checked by its first bytes.
+        unsafe { crate::trainer_addons::mad_drivers(self.base, self.function(STYLE_SET)) };
+        crate::trainer_addons::slippery(self.base);
         // SAFETY: forwarded from this function's contract.
         unsafe { crate::trainer_addons::clothes::tick(self.base) };
         // A net under the hooks, which should leave nothing to catch: a level seen while never wanted is
