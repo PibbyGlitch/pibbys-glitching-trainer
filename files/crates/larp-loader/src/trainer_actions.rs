@@ -464,10 +464,6 @@ pub enum Action {
     TeleportForward(i32),
     /// The two full peds nearest the player made to fight each other (a test of the riot's call).
     Brawl,
-    /// The weapon at this place in the game's list of them ([`Info::weapons`] long), given to the player.
-    Weapon(u32),
-    /// Every weapon of that list given to the player, a few a frame.
-    AllWeapons,
     /// Everything the menu knows of the game, with every list and address, written to `trainer-report.txt`
     /// in the data folder.
     Report,
@@ -480,13 +476,6 @@ pub enum Action {
     DriveBoost(i32),
     /// This many dollars added to the player's cash.
     AddCash(i32),
-    /// The gun in the player's hand made into the gun at this place in [`Info::guns`]: its item record's type,
-    /// its name object's catalogue record and its inventory stack's definition rewritten, and the record marked
-    /// unbuilt, for the game to build again (a test, 2026-12-08).
-    SwapGun(u32),
-    /// The next real purchase at a shop hands over the gun at this place in [`Info::guns`] instead of what was
-    /// bought: the purchase's item definition swapped as it is granted ([`BUY_GRANT`]), once.
-    PurchaseAs(u32),
     /// The gun at this place in [`Info::guns`] bought from nowhere: the purchase a gun shop starts, made from
     /// The trainer's own data for a gun the shop sells ([`GIVE_OFFER`]) and run through a basket on the player's own
     /// purchase manager as the shop's script does, with [`PURCHASE_AS`] set so its grant is the gun asked for
@@ -564,10 +553,9 @@ pub struct Info {
     pub last_vehicle: Option<usize>,
     /// The game's weather types, in its order.
     pub weathers: Vec<String>,
-    /// The game's weapons by name (empty when the game has none for one), once they were listed;
-    /// [`Action::Weapon`] counts in this order.
+    /// The game's weapons by name (empty when the game has none for one), once they were listed.
     pub weapons: Vec<String>,
-    /// The guns by name from `weapon-types.txt`; [`Action::SwapGun`] counts in this order.
+    /// The guns by name from `weapon-types.txt`; [`Action::GiveGun`] counts in this order.
     pub guns: Vec<String>,
     /// What the menu reads of the game for whoever works on it, a line each (`what: value`).
     pub details: Vec<String>,
@@ -884,13 +872,9 @@ fn known_gun_types() -> &'static [(u32, String)] {
 /// The game's gift of a weapon to a ped, `(ped, weapon hash, 0, 0)` as its weapon pickups call it (0x749fbd):
 /// a message to the ped's inventory, which takes it at its next update.
 const GIVE_WEAPON: (usize, [u8; 13]) = (0x246_d950, [0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x60, 0x48, 0x85, 0xc9]);
-/// Weapons given a frame by [`Action::AllWeapons`], so the game's messages are not sent all at once.
-const WEAPONS_A_FRAME: usize = 4;
-/// The game's weapons by hash and their names, by name, listed once; the weapons [`Action::AllWeapons`] has
-/// left to give.
+/// The game's weapons by hash and their names, by name, listed once.
 static WEAPONS: std::sync::Mutex<Vec<(u64, String)>> = std::sync::Mutex::new(Vec::new());
 static WEAPONS_LISTED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
-static WEAPONS_TO_GIVE: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
 /// Gravity, as found 2026-12-08 on 1.0.2.1. The game's setter takes a vector (`(&[f32; 4])`, 16-byte aligned):
 /// it keeps its length, the strength, in [`GRAVITY_AT`] (9.8 in the image) and its direction, then hands both
 /// to the physics, whose update of the gravity scale (strength / 9.8) also walks the live objects. Its default is
@@ -1418,7 +1402,7 @@ impl Game {
         let (v, vn) = counted(&VEHICLES);
         let (w, wn) = counted(&WEAPONS);
         d.push(format!("vehicles listed: {v}, {vn} named; last spawned model {:#010x}", LAST_MODEL.load(Relaxed)));
-        d.push(format!("weapons listed: {w}, {wn} named; {} left to give", WEAPONS_TO_GIVE.lock().unwrap_or_else(|e| e.into_inner()).len()));
+        d.push(format!("weapons listed: {w}, {wn} named"));
         if let Some((count, next)) = self.weather() {
             let forced = self.at(Site::WeatherForced).and_then(read_u32).map_or(-1, |f| f as i32);
             d.push(format!("weather: type {next} of {count}, forced {forced}"));
@@ -1833,19 +1817,6 @@ impl Game {
         tracing::info!(definitions = seen.len(), weapons = found.len(), "Trainer: the game's definitions read");
         jot(format_args!("definitions: {} read, {} of them weapons", seen.len(), found.len()));
         Some(found)
-    }
-
-    /// The weapon of this hash given to the player.
-    ///
-    /// # Safety
-    /// On the title's thread, from the deferred call.
-    unsafe fn give_weapon(&self, hash: u32) -> Result<(), String> {
-        let give = self.function(GIVE_WEAPON).ok_or("not found in this game build")?;
-        let ped = self.ped().ok_or("no player yet")?;
-        // SAFETY: the game's gift of a weapon, checked by its first bytes, called as its weapon pickups call it.
-        let give: unsafe extern "win64" fn(usize, u32, u32, u32) = unsafe { std::mem::transmute(give) };
-        unsafe { give(ped, hash, 0, 0) };
-        Ok(())
     }
 
     /// A model's info by its name's hash.
@@ -2324,55 +2295,6 @@ impl Game {
                 unsafe { (at as *mut u64).write(now) };
                 Ok(format!("cash ${had} -> ${now}"))
             }
-            Action::SwapGun(n) => {
-                let (kind, name) = known_gun_types().get(n as usize).ok_or("no such gun (weapon-types.txt missing?)")?;
-                let ped = self.ped().ok_or("no player")?;
-                let record = held_record(self.base, ped).ok_or("no gun in hand")?;
-                let had = read_u32(record + RECORD_TYPE_AT).ok_or("the gun's record is unreadable")?;
-                let name_object = read_u64(record + RECORD_NAME_AT).ok_or("the gun's record is unreadable")? as usize;
-                let catalogue = catalogue_record(self.base, *kind).ok_or("that gun has no catalogue record loaded")?;
-                let key = [read_u64(record).unwrap_or(0), read_u64(record + 8).unwrap_or(0)];
-                let stack = item_stack(self.base, ped, key);
-                let definition = item_definition(self.base, *kind);
-                jot_record("swap: the record before", record);
-                jot_record("swap: its name object before", name_object);
-                if let Some(stack) = stack {
-                    jot_record("swap: its stack before", stack);
-                }
-                // SAFETY: the item record of the gun in the player's hand and its name object, checked by its key and
-                // the name object's vtable just now, the catalogue record by its vtable and key, the stack by the
-                // game's own map of the player's items and its key, and the definition row by the game's table: live
-                // objects of the game's, these fields plain u32s and pointers, written on the game's own thread.
-                unsafe {
-                    ((name_object + NAME_CATALOGUE_AT) as *mut u64).write(catalogue as u64);
-                    ((name_object + NAME_TYPE_AT) as *mut u32).write(*kind);
-                    if let (Some(stack), Some(definition)) = (stack, definition) {
-                        ((stack + STACK_DEFINITION_AT) as *mut u64).write(definition as u64);
-                    }
-                    ((record + RECORD_TYPE_AT) as *mut u32).write(*kind);
-                    ((record + RECORD_HANDLE_AT) as *mut u32).write(UNBUILT);
-                    ((record + RECORD_TICKET_AT) as *mut u32).write(u32::MAX);
-                }
-                jot_record("swap: the record after", record);
-                jot_record("swap: its name object after", name_object);
-                if let Some(stack) = stack {
-                    jot_record("swap: its stack after", stack);
-                }
-                jot(format_args!(
-                    "swap: record {record:#x} type {had:#010x} -> {kind:#010x} ({name}), catalogue {catalogue:#x}, stack {stack:?}, definition {definition:?}, marked unbuilt"
-                ));
-                Ok(format!("held gun -> {name}"))
-            }
-            Action::PurchaseAs(n) => {
-                let (kind, name) = known_gun_types().get(n as usize).ok_or("no such gun (weapon-types.txt missing?)")?;
-                if !BUY_GRANT_HOOKED.load(Relaxed) {
-                    return Err("the shop's purchase was not found in this game build".into());
-                }
-                item_definition(self.base, *kind).ok_or("that gun has no item definition")?;
-                PURCHASE_AS.store(*kind, Relaxed);
-                jot(format_args!("purchase as: the next purchase gives {kind:#010x} ({name})"));
-                Ok(format!("buy anything: you get {name}"))
-            }
             Action::GiveGun(n) => {
                 let (kind, name) = known_gun_types().get(n as usize).ok_or("no such gun (weapon-types.txt missing?)")?;
                 if !BUY_GRANT_HOOKED.load(Relaxed) {
@@ -2553,23 +2475,6 @@ impl Game {
                 // SAFETY: on the title's thread, the call's prologue and the inventory checked before the purchase.
                 unsafe { carry_gun(put_in_slot, inventory, owned, stack, name) }.map(|said| format!("{said} (bought first)"))
             }
-            Action::Weapon(n) => {
-                // SAFETY: forwarded from this function's contract.
-                let list = unsafe { self.weapons() };
-                let (hash, name) = list.get(n as usize).ok_or("no such weapon")?;
-                unsafe { self.give_weapon(*hash as u32) }?;
-                Ok(if name.is_empty() { format!("weapon {hash:#010x} given") } else { format!("{name} given") })
-            }
-            Action::AllWeapons => {
-                self.function(GIVE_WEAPON).ok_or("not found in this game build")?;
-                // SAFETY: forwarded from this function's contract.
-                let list = unsafe { self.weapons() };
-                if list.is_empty() {
-                    return Err("the game has not listed its weapons yet".into());
-                }
-                *WEAPONS_TO_GIVE.lock().unwrap_or_else(|e| e.into_inner()) = list.iter().map(|(h, _)| *h as u32).collect();
-                Ok(format!("giving {} weapons", list.len()))
-            }
             Action::WeatherFree => {
                 let clear = self.at(Site::WeatherClear).ok_or("not found in this game build")?;
                 // SAFETY: the address of the title's function, found by its pattern.
@@ -2651,19 +2556,6 @@ impl Game {
                     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = said;
                 }
                 None => *GUN_TO_CARRY.lock().unwrap_or_else(|e| e.into_inner()) = Some(b),
-            }
-        }
-        // Weapons left to give, a few a frame.
-        let now: Vec<u32> = {
-            let mut left = WEAPONS_TO_GIVE.lock().unwrap_or_else(|e| e.into_inner());
-            let n = left.len().min(WEAPONS_A_FRAME);
-            left.drain(..n).collect()
-        };
-        for hash in now {
-            // SAFETY: forwarded from this function's contract.
-            if let Err(why) = unsafe { self.give_weapon(hash) } {
-                tracing::warn!(hash = format_args!("{hash:#010x}"), why, "Trainer: a weapon not given");
-                jot(format_args!("weapon {hash:#010x} not given: {why}"));
             }
         }
         // The menu's readout, about twice a second.
@@ -2781,7 +2673,6 @@ fn work_waits(frame: u64) -> bool {
         || frame.is_multiple_of(15)
         || WARP.try_lock().is_ok_and(|w| w.is_some())
         || LOADING.try_lock().is_ok_and(|l| l.is_some())
-        || WEAPONS_TO_GIVE.try_lock().is_ok_and(|w| !w.is_empty())
         || GUN_TO_CARRY.try_lock().is_ok_and(|g| g.is_some())
         || (frame.is_multiple_of(30) && GRAVITY_KEPT.load(Relaxed) != i32::MIN)
         || INVULNERABLE.load(Relaxed)
@@ -3720,7 +3611,7 @@ unsafe extern "C" fn trace_buy_request(regs: *mut crate::callhook::Regs) {
     unsafe { pickup_logged("buy request", regs, &dumps, (&BUYS_LOGGED, BUYS_LOGGED_MOST)) };
 }
 
-/// The item type the next real purchase hands over instead of what was bought ([`Action::PurchaseAs`]); 0 for
+/// The item type the next real purchase hands over instead of what was bought (set by [`Action::GiveGun`]); 0 for
 /// none.
 static PURCHASE_AS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Set while [`Action::GiveGun`] runs its basket, so [`buy_grant`] lets that purchase through unpaid.
@@ -4214,25 +4105,18 @@ fn component(base: usize, id: u32, (kind, stride, map, add, pools, at, size): (u
     Some(w as usize * read_u64(c + size)? as usize + read_u64(c + at)? as usize)
 }
 
-/// An item record: `+0` its key's high word, `+0x18` its weapon entity's handle ([`UNBUILT`] before the game
+/// An item record: `+0` its key's high word, `+0x18` its weapon entity's handle (0x1ffff before the game
 /// builds it), `+0x20` its name object, `+0x28` its item type, `+0x40` its build ticket (`u32::MAX` none).
 const RECORD_HANDLE_AT: usize = 0x18;
-const RECORD_NAME_AT: usize = 0x20;
 const RECORD_TYPE_AT: usize = 0x28;
 const RECORD_TICKET_AT: usize = 0x40;
 const RECORD_KEY_HIGH: u64 = 1 << 63;
-const RECORD_NAME_VTABLE: usize = 0x63e_a3f0;
-const UNBUILT: u32 = 0x1_ffff;
 
 /// A weapon's name object (the item record's `+0x20`, the inventory stack's `+0x78`): `+0x10` its catalogue
 /// record, whose `+0xc` is the weapon hash the game builds from, `+0x20` the item type. The inventory stack's
 /// `+0x38` is its item definition (a row of the item table, from its `+8`). Read 2026-12-08: the build request
 /// 0x170c1c0 finds the stack by the record's key (0x1138160 -> 0x54164a0) and takes its name object.
-const NAME_CATALOGUE_AT: usize = 0x10;
-const NAME_TYPE_AT: usize = 0x20;
 const STACK_DEFINITION_AT: usize = 0x38;
-/// Catalogue records: `+0` this vtable, `+8` the text key (the item type), `+0xc` the weapon hash.
-const CATALOGUE_VTABLE: usize = 0x63e_5b30;
 /// The ped's item component (`0x50ab0f0`), whose `[+0x18] -> [+0x10]` is the map of its items by key: `+0x60`
 /// its group count, `+0x68` its groups, each 16 control bytes and 16 slots of `{key, key, item}`.
 const ITEMS_COMPONENT: (u32, usize, usize, usize, usize, usize, usize) = (0x6_0000, 0xabb_eecc, 0xabb_eed8, 0x26, 0xabb_eee8, 0x260, 0x268);
@@ -4241,71 +4125,6 @@ const ITEM_GROUP_BYTES: usize = 0x190;
 /// (a u16); lookup 0xb1ed80.
 const ITEM_TABLE: usize = 0xabb_75a0;
 const ITEM_ROW_BYTES: usize = 0x68;
-#[cfg(windows)]
-static CATALOGUE: std::sync::Mutex<Option<std::collections::HashMap<u32, usize>>> = std::sync::Mutex::new(None);
-
-/// The catalogue record of an item type, the title's memory scanned once (as the cash is) and kept.
-#[cfg(windows)]
-fn catalogue_record(base: usize, kind: u32) -> Option<usize> {
-    let mut map = CATALOGUE.lock().unwrap_or_else(|e| e.into_inner());
-    let cached = map.as_ref().and_then(|m| m.get(&kind).copied());
-    if let Some(at) = cached
-        && read_u64(at) == Some((base + CATALOGUE_VTABLE) as u64)
-        && read_u32(at + 8) == Some(kind)
-    {
-        return Some(at);
-    }
-    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery};
-    let vtable = (base + CATALOGUE_VTABLE) as u64;
-    let mut found = std::collections::HashMap::new();
-    let mut at = 0x1_0000_0000usize;
-    while at < 0x4_0000_0000 {
-        // SAFETY: plain data VirtualQuery fills.
-        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-        // SAFETY: a query of our own address space into room of ours.
-        if unsafe { VirtualQuery(at as *const _, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
-            break;
-        }
-        let (start, size) = (info.BaseAddress as usize, info.RegionSize);
-        if info.State == MEM_COMMIT && info.Protect == PAGE_READWRITE && size >= 0x10 {
-            // SAFETY: a committed read-write region of this process, whole qwords of it.
-            let words = unsafe { std::slice::from_raw_parts(start as *const u64, size / 8) };
-            for i in 0..words.len().saturating_sub(1) {
-                if words[i] == vtable {
-                    found.entry(words[i + 1] as u32).or_insert(start + 8 * i);
-                }
-            }
-        }
-        at = start + size.max(0x1000);
-    }
-    jot(format_args!("swap: {} catalogue records found", found.len()));
-    let got = found.get(&kind).copied();
-    *map = Some(found);
-    got
-}
-
-/// The ped's inventory stack of the item with this key, from the game's map of its items.
-#[cfg(windows)]
-fn item_stack(base: usize, ped: usize, key: [u64; 2]) -> Option<usize> {
-    let items = read_u64(read_u64(component(base, read_u32(ped + 0x9c)?, ITEMS_COMPONENT)? + 0x18)? as usize + 0x10)? as usize;
-    let (groups, at) = (read_u32(items + 0x60)? as usize, read_u64(items + 0x68)? as usize);
-    if groups > 0x1_0000 {
-        return None;
-    }
-    let mut group = [0u8; ITEM_GROUP_BYTES];
-    for g in 0..groups {
-        if !read(at + g * ITEM_GROUP_BYTES, &mut group) {
-            return None;
-        }
-        for slot in group[0x10..].chunks_exact(24) {
-            let word = |i: usize| u64::from_le_bytes(slot[8 * i..8 * i + 8].try_into().unwrap_or_default());
-            if word(0) == key[0] && word(1) == key[1] {
-                return Some(word(2) as usize);
-            }
-        }
-    }
-    None
-}
 
 /// The item definition of an item type, as an inventory stack points at it: its row of the item table, `+8`.
 #[cfg(windows)]
@@ -4327,17 +4146,6 @@ fn item_definition(base: usize, kind: u32) -> Option<usize> {
         }
     }
     None
-}
-
-/// The item record of the gun in the player's hand (slot 0's entry, its object at `+8`), checked by its key
-/// and its name object's vtable.
-#[cfg(windows)]
-fn held_record(base: usize, ped: usize) -> Option<usize> {
-    let inventory = component(base, read_u32(ped + 0x9c)?, INVENTORY_COMPONENT)?;
-    let record = read_u64(inventory + SLOTS_AT + 8)? as usize;
-    let name = read_u64(record + RECORD_NAME_AT)? as usize;
-    (record > 0x10000 && read_u64(record)? == RECORD_KEY_HIGH && read_u64(name)? as usize == base + RECORD_NAME_VTABLE)
-        .then_some(record)
 }
 
 /// The game's own way to carry an item the ped owns, `(inventory component, key) -> build ticket` (0x599fa90,
@@ -4553,17 +4361,6 @@ unsafe fn carry_gun(put: usize, inventory: usize, key: [u64; 2], stack: usize, n
         Some((slot, held)) => format!("{name} is yours, but the game would not swap it for {held} in slot {slot}: put a gun away and ask again"),
         None => format!("{name} is yours, but the game would not take it in {free:?} of its {which}"),
     })
-}
-
-/// An item record's first 0x48 bytes written to the log as words.
-#[cfg(windows)]
-fn jot_record(what: &str, record: usize) {
-    let mut bytes = [0u8; 0x48];
-    if !read(record, &mut bytes) {
-        return jot(format_args!("{what}: {record:#x} unreadable"));
-    }
-    let words: Vec<String> = bytes.chunks_exact(8).map(|w| format!("{:#x}", u64::from_le_bytes(w.try_into().unwrap_or_default()))).collect();
-    jot(format_args!("{what}: {record:#x}: {}", words.join(" ")));
 }
 
 /// The weapon in a slot entry: its handle, weapon object and hash.

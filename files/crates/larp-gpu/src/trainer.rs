@@ -47,10 +47,6 @@ pub enum Ask {
     TeleportForward(i32),
     /// The two full peds nearest the player made to fight each other.
     Brawl,
-    /// A weapon by its place in [`Status::weapons`], given to the player.
-    Weapon(u32),
-    /// Every weapon the game has, given to the player.
-    AllWeapons,
     /// Everything the menu knows of the game written to `trainer-report.txt`.
     Report,
     /// The world's gravity, in tenths of a metre a second squared, any size; below 0 it pulls up (98 is the
@@ -60,10 +56,6 @@ pub enum Ask {
     ExplosiveRounds(i32),
     /// This many dollars added to the player's cash.
     AddCash(i32),
-    /// The gun in the player's hand made into the gun at this place in [`Status::guns`].
-    SwapGun(u32),
-    /// The next purchase at a shop gives the gun at this place in [`Status::guns`] instead.
-    PurchaseAs(u32),
     /// The gun at this place in [`Status::guns`] given now, bought from nowhere.
     GiveGun(u32),
     /// The driving boost's level, 0 for off (a Trainer addon).
@@ -81,9 +73,9 @@ pub struct Status {
     pub vehicles: Vec<String>,
     pub last_vehicle: Option<usize>,
     pub weathers: Vec<String>,
-    /// The game's weapons by name, empty where it has none; [`Ask::Weapon`] counts in this order.
+    /// The game's weapons by name, empty where it has none.
     pub weapons: Vec<String>,
-    /// The guns by name; [`Ask::SwapGun`] counts in this order.
+    /// The guns by name; [`Ask::GiveGun`] counts in this order.
     pub guns: Vec<String>,
     /// What the game side reads for whoever works on the menu, a line each.
     pub details: Vec<String>,
@@ -161,11 +153,6 @@ enum Slider {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pick {
     Vehicles,
-    Weapons,
-    /// The gun in hand made into another.
-    Guns,
-    /// The gun the next purchase gives.
-    BuyAs,
     /// A gun given now.
     GiveNow,
     Details,
@@ -359,11 +346,7 @@ const PAGES: &[(&str, &[Line])] = &[
             Line::Toggle("Infinite ammo", Flag::InfiniteAmmo),
             Line::Toggle("Explosive rounds", Flag::ExplosiveRounds),
             Line::Slider("Explosion type", Slider::Explosion),
-            Line::Pick("Find a weapon", Pick::Weapons),
             Line::Pick("Give gun now", Pick::GiveNow),
-            Line::Pick("Next purchase gives", Pick::BuyAs),
-            Line::Pick("Swap held gun into", Pick::Guns),
-            Line::Do("Give all weapons", Ask::AllWeapons),
         ],
     ),
     (
@@ -804,12 +787,6 @@ struct Trainer {
     wanted: i32,
     /// The vehicle picked in the game's list.
     model: u32,
-    /// The weapon picked last, by its place in the game's list.
-    weapon: u32,
-    /// The gun picked last for a swap.
-    gun: u32,
-    /// The gun picked last for a purchase.
-    buy_as: u32,
     /// The gun given last.
     give: u32,
     hour: i32,
@@ -848,9 +825,6 @@ impl Trainer {
             explosive_rounds: false,
             wanted: 0,
             model: 0,
-            weapon: 0,
-            gun: 0,
-            buy_as: 0,
             give: 0,
             hour: 12,
             weather: 0,
@@ -973,8 +947,7 @@ impl Trainer {
     fn items(status: &Status, what: Pick) -> Vec<String> {
         match what {
             Pick::Vehicles => (0..status.vehicles.len()).map(|i| Self::vehicle_label(status, i)).collect(),
-            Pick::Weapons => (0..status.weapons.len()).map(|i| Self::label(&status.weapons, i)).collect(),
-            Pick::Guns | Pick::BuyAs | Pick::GiveNow => (0..status.guns.len()).map(|i| Self::label(&status.guns, i)).collect(),
+            Pick::GiveNow => (0..status.guns.len()).map(|i| Self::label(&status.guns, i)).collect(),
             Pick::Details => status.details.iter().flat_map(|d| wrapped(d, DETAIL_WIDTH)).collect(),
         }
     }
@@ -983,9 +956,6 @@ impl Trainer {
     fn open_pick(&mut self, what: Pick) {
         let at = match what {
             Pick::Vehicles => self.model as usize,
-            Pick::Weapons => self.weapon as usize,
-            Pick::Guns => self.gun as usize,
-            Pick::BuyAs => self.buy_as as usize,
             Pick::GiveNow => self.give as usize,
             Pick::Details => 0,
         };
@@ -999,18 +969,6 @@ impl Trainer {
             Pick::Vehicles => {
                 self.model = index as u32;
                 Self::ask(Ask::Model(self.model));
-            }
-            Pick::Weapons => {
-                self.weapon = index as u32;
-                Self::ask(Ask::Weapon(self.weapon));
-            }
-            Pick::Guns => {
-                self.gun = index as u32;
-                Self::ask(Ask::SwapGun(self.gun));
-            }
-            Pick::BuyAs => {
-                self.buy_as = index as u32;
-                Self::ask(Ask::PurchaseAs(self.buy_as));
             }
             Pick::GiveNow => {
                 self.give = index as u32;
@@ -1066,15 +1024,12 @@ impl Trainer {
     fn pick_view(p: &mut Picking, status: &Status, fresh: Option<String>) -> View {
         let name = match p.what {
             Pick::Vehicles => "Vehicles",
-            Pick::Weapons => "Weapons",
-            Pick::Guns => "Swap held gun into",
-            Pick::BuyAs => "Next purchase gives",
             Pick::GiveNow => "Give gun now",
             Pick::Details => "Details",
         };
         let last_one = match p.what {
             Pick::Vehicles => status.last_vehicle,
-            Pick::Weapons | Pick::Guns | Pick::BuyAs | Pick::GiveNow | Pick::Details => None,
+            Pick::GiveNow | Pick::Details => None,
         };
         let items = Self::items(status, p.what);
         let shown = shown(&items, &p.search);

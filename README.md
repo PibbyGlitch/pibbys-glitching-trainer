@@ -21,12 +21,14 @@ The folder layout:
   game_scarlett_master.exe      the game
   Larp\                         larp
     trainer\                    this repository
-  Larp-home\                    made on first run: saves, settings, caches, logs
 ```
+
+larp keeps saves, settings, caches and logs in its own folder,
+`%LOCALAPPDATA%\larp`.
 
 1. In the game folder, get larp, then this repository inside it:
    ```
-   git clone https://github.com/gamingwithhomie/larp Larp
+   git clone https://github.com/larpcity/larp Larp
    git clone https://github.com/PibbyGlitch/pibbys-glitching-trainer Larp\trainer
    ```
 2. Install Rust from https://rustup.rs (larp picks its own version).
@@ -37,8 +39,8 @@ The folder layout:
 larp's git never sees the trainer: `Install.cmd` lists the `trainer` folder and
 the files it adds in larp's `.git\info\exclude`, which is never committed.
 
-Saves are in `Larp-home\data\7952987A\saves`. To bring saves from another PC,
-close the game and copy that PC's `saves` folder over this one's.
+Saves are in `%LOCALAPPDATA%\larp\data\7952987A\saves`. To bring saves from
+another PC, close the game and copy that PC's `saves` folder over this one's.
 
 Optional files beside `Larp\target\release\larp.exe`, not in either
 repository: `D3D12\` (the Agility SDK runtime, `D3D12Core.dll` and
