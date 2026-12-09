@@ -7,6 +7,13 @@
 //! made it go faster; raising them once did nothing. The gas is the W key (larp's keyboard driving) or a
 //! pad's right trigger.
 //!
+//! Gravity kept off the player (found 2026-12-09 on 1.0.2.1, by matching the player's data against how fast
+//! it moved): a ped has the physics object a vehicle has, at `+0x38` (pointing back to the ped at +0x48), with
+//! this frame's body at its `+0x20` (none while the ped is at rest) and the body's velocity at +0xd0 and
+//! +0x150. The game's gravity is one strength for the whole world, with no switch for one ped that was found,
+//! so the player is given back the difference each frame: its body's upward speed raised by (strength - 9.8)
+//! times the frame's length.
+//!
 //! Teleport to the map (found 2026-12-09 on 1.0.2.1, by watching the map's manager while the map's cursor
 //! moved): the manager (the pointer at image + 0x74fc260, which larp's own map mouse uses) keeps the place in
 //! the world the map's cursor is over at +0x430, three floats, the height being the ground's there. It follows
@@ -20,7 +27,7 @@
 //! image + 0x1ad8510): see [`clothes`].
 
 #[cfg(windows)]
-use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 
 /// Where a vehicle keeps its physics object, and where that keeps its vehicle and this frame's body.
 const PHYSICS_AT: usize = 0x38;
@@ -57,6 +64,51 @@ pub fn set_drive_boost(level: i32) -> String {
         n => {
             let (_, top) = DRIVE_BOOST_LEVELS[n as usize - 1];
             format!("driving boost {n} (work in progress, may not work): up to {:.0} km/h while the gas is held", top * 3.6)
+        }
+    }
+}
+
+/// The game's own gravity (m/s2).
+const GRAVITY_NORMAL: f32 = 9.8;
+/// Whether a changed gravity pulls on the player too.
+#[cfg(windows)]
+static GRAVITY_ON_PLAYER: AtomicBool = AtomicBool::new(true);
+/// When the player's gravity was last put right.
+#[cfg(windows)]
+static LAST_PLAYER_FRAME: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Whether a changed gravity pulls on the player too; what the menu says.
+#[cfg(windows)]
+pub fn set_gravity_on_player(on: bool) -> String {
+    GRAVITY_ON_PLAYER.store(on, Relaxed);
+    if on { "gravity changes pull on the player too" } else { "gravity changes leave the player alone (work in progress)" }.into()
+}
+
+/// Each frame, on the game's thread: while a changed gravity is to leave the player alone, the player's body
+/// given back the difference. `gravity` is the world's strength now, positive pulling down.
+#[cfg(windows)]
+pub fn player_gravity(ped: Option<usize>, gravity: Option<f32>) {
+    let extra = gravity.map_or(0.0, |g| g - GRAVITY_NORMAL);
+    let wanted = !GRAVITY_ON_PLAYER.load(Relaxed) && extra.abs() > 0.01;
+    let now = std::time::Instant::now();
+    let dt = {
+        let mut last = LAST_PLAYER_FRAME.lock().unwrap_or_else(|e| e.into_inner());
+        let dt = last.map_or(0.0, |t| now.duration_since(t).as_secs_f32().min(LONGEST_FRAME));
+        *last = wanted.then_some(now);
+        dt
+    };
+    if !wanted || dt <= 0.0 {
+        return;
+    }
+    let Some(ped) = ped else { return };
+    let Some(physics) = read_u64(ped + PHYSICS_AT).filter(|p| *p > 0x10000) else { return };
+    if read_u64(physics + PHYSICS_VEHICLE_AT) != Some(ped) {
+        return;
+    }
+    let Some(body) = read_u64(physics + PHYSICS_BODY_AT).filter(|b| *b > 0x10000) else { return };
+    for at in BODY_VELOCITY_AT {
+        if let Some(v) = read_vec(body + at).filter(|v| v.iter().all(|c| c.is_finite())) {
+            write_vec(body + at, [v[0], v[1], v[2] + extra * dt]);
         }
     }
 }
@@ -114,13 +166,17 @@ pub fn travel(position: Option<usize>, world: usize) {
 #[cfg(windows)]
 pub fn stop() {
     DRIVE_BOOST.store(0, Relaxed);
+    GRAVITY_ON_PLAYER.store(true, Relaxed);
     *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Whether the addons have work on the game's thread every frame.
 #[cfg(windows)]
 pub fn busy() -> bool {
-    DRIVE_BOOST.load(Relaxed) > 0 || clothes::waiting() || TRAVEL.try_lock().is_ok_and(|t| t.is_some())
+    DRIVE_BOOST.load(Relaxed) > 0
+        || !GRAVITY_ON_PLAYER.load(Relaxed)
+        || clothes::waiting()
+        || TRAVEL.try_lock().is_ok_and(|t| t.is_some())
 }
 
 /// Each frame, on the game's thread: the player's car pushed forward while the gas is held.

@@ -46,6 +46,8 @@ pub enum Ask {
     TeleportSaved,
     TeleportForward(i32),
     TeleportMap,
+    /// Whether a changed gravity pulls on the player too.
+    GravityOnPlayer(bool),
     /// The two full peds nearest the player made to fight each other.
     Brawl,
     /// Everything the menu knows of the game written to `trainer-report.txt`.
@@ -141,6 +143,8 @@ enum Flag {
     ClockPaused,
     /// The player's bullets explode where they land, as the explosion slider's type.
     ExplosiveRounds,
+    /// A changed gravity pulls on the player too.
+    GravityOnPlayer,
 }
 
 /// A number the menu keeps and Left / Right change.
@@ -410,6 +414,7 @@ const PAGES: &[(&str, &[Line])] = &[
         &[
             Line::Slider("Gravity", Slider::Gravity),
             Line::Do("Gravity back to 9.8", Ask::Gravity(GRAVITY_NORMAL)),
+            Line::Toggle("Gravity affects player", Flag::GravityOnPlayer),
             Line::Do("Nearby peds brawl (test)", Ask::Brawl),
         ],
     ),
@@ -811,6 +816,7 @@ struct Trainer {
     vehicle_invulnerable: bool,
     clock_paused: bool,
     explosive_rounds: bool,
+    gravity_on_player: bool,
     wanted: i32,
     /// The vehicle picked in the game's list.
     model: u32,
@@ -852,6 +858,7 @@ impl Trainer {
             vehicle_invulnerable: false,
             clock_paused: false,
             explosive_rounds: false,
+            gravity_on_player: true,
             wanted: 0,
             model: 0,
             give: 0,
@@ -891,6 +898,7 @@ impl Trainer {
             Flag::VehicleInvulnerable => self.vehicle_invulnerable,
             Flag::ClockPaused => self.clock_paused,
             Flag::ExplosiveRounds => self.explosive_rounds,
+            Flag::GravityOnPlayer => self.gravity_on_player,
         }
     }
 
@@ -919,6 +927,10 @@ impl Trainer {
             Flag::ExplosiveRounds => {
                 self.explosive_rounds = !self.explosive_rounds;
                 Self::ask(Ask::ExplosiveRounds(if self.explosive_rounds { self.explosion } else { -1 }));
+            }
+            Flag::GravityOnPlayer => {
+                self.gravity_on_player = !self.gravity_on_player;
+                Self::ask(Ask::GravityOnPlayer(self.gravity_on_player));
             }
         }
         if KEPT.iter().any(|(_, f)| *f == flag) {

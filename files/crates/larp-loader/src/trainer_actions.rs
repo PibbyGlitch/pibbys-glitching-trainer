@@ -462,6 +462,8 @@ pub enum Action {
     TeleportSaved,
     /// The player put this many metres ahead.
     TeleportForward(i32),
+    /// Whether a changed gravity pulls on the player too.
+    GravityOnPlayer(bool),
     /// The player put where the map's cursor was last (a marker placed puts the cursor on it).
     TeleportMap,
     /// The two full peds nearest the player made to fight each other (a test of the riot's call).
@@ -2331,6 +2333,7 @@ impl Game {
                 Ok(format!("gravity {strength:.1} m/s2"))
             }
             Action::DriveBoost(level) => Ok(crate::trainer_addons::set_drive_boost(level)),
+            Action::GravityOnPlayer(on) => Ok(crate::trainer_addons::set_gravity_on_player(on)),
             Action::Clothes(what, index) => {
                 let near: Vec<usize> = self
                     .nearest(&self.peds().unwrap_or_default(), self.position(), crate::trainer_addons::clothes::NEARBY)
@@ -2653,6 +2656,7 @@ impl Game {
         }
         drop(warp);
         crate::trainer_addons::travel(self.ped().map(|ped| ped + ENTITY_POSITION_AT), self.base + PLAYER_WORLD_AT);
+        crate::trainer_addons::player_gravity(self.ped(), self.gravity_signed());
         crate::trainer_addons::drive(self.at(Site::PlayerVehicle));
         // SAFETY: forwarded from this function's contract.
         unsafe { crate::trainer_addons::clothes::tick(self.base) };
