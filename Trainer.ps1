@@ -101,7 +101,9 @@ function Install {
     }
 }
 
-if (-not (Test-Path "$Larp\crates\larp-loader")) { Finish "No larp folder at $Larp" 1 }
+if (-not (Test-Path "$Larp\crates\larp-loader")) {
+    Finish "$Larp is not larp's source code. The trainer is built into larp, so it needs a git clone of larp, not a downloaded release: git clone https://github.com/larpcity/larp Larp, then put this folder in it as Larp\trainer." 1
+}
 $Larp = (Resolve-Path $Larp).Path
 
 switch ($Do) {
