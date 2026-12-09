@@ -689,6 +689,32 @@ const WANTED_LEVEL_OF: (usize, [u8; 18]) =
     (0x9b_1490, [0x56, 0x57, 0x48, 0x83, 0xec, 0x28, 0x89, 0xce, 0xb9, 0x06, 0x00, 0x00, 0x00, 0xbf, 0x06, 0x00, 0x00, 0x00]);
 const WANTED_THRESHOLD: (usize, [u8; 5]) = (0x9b_1520, [0x48, 0x83, 0xec, 0x28, 0xe8]);
 const WANTED_POINTS_AT: usize = 0x5f28;
+/// Stars were never the whole of it (reported 2026-12-09: with never wanted on the stars stayed away and the
+/// police still came). Every crime goes through one report `(crime, ...)`, which finds the offender by the
+/// ped pool ticket at the crime's +0x100 and, when that ped has a wanted state, hands the crime to it
+/// (0x2dc30c0): the state keeps the crime and the police answer it, whatever the level shown. And the title's
+/// own clear of a wanted level (0x2367780, which the setter jumps to for level 0) is what calls the police
+/// off, clears the state's crimes and does the same for the player's companions; with no star ever shown it
+/// never ran. So while [`NEVER_WANTED`] the player's crimes are not reported ([`crime_hook`] gives the report
+/// a crime with no offender, which it returns from at once), and the clear is run whenever the state or its
+/// pursuit holds anything.
+const CRIME_REPORT: (usize, [u8; 14]) =
+    (0x1dd_72b0, [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0x44, 0x8b, 0x81, 0x00, 0x01, 0x00, 0x00]);
+/// The report's pushes and its `sub rsp`: whole instructions, the hook's jump goes over them.
+const CRIME_PROLOGUE: usize = 7;
+const CRIME_OFFENDER_AT: usize = 0x100;
+const CRIME_TYPE_AT: usize = 0xc0;
+/// A crime with no offender: the pool's "no ticket" where the offender's is.
+static NO_CRIME: [u32; 0x48] = {
+    let mut crime = [0u32; 0x48];
+    crime[CRIME_OFFENDER_AT / 4] = 0x1_ffff;
+    crime
+};
+/// The pursuit a wanted state keeps `(entity id, 0, 0) -> pointer or null`, as the title's setter of a wanted
+/// level asks for it, and the points and the level it holds besides the state's own.
+const PURSUIT_OF: (usize, [u8; 11]) = (0xe4_f330, [0x56, 0x53, 0x48, 0x83, 0xec, 0x28, 0x44, 0x89, 0xc3, 0x89, 0xd6]);
+const PURSUIT_POINTS_AT: usize = 0xb1f0;
+const PURSUIT_LEVEL_AT: usize = 0xb224;
 
 /// A ped is made to fight another with the title's own "you are threatened by this ped" event (type 0x13,
 /// constructor 0x57b7bb0 `(event, attacker, forced)`), posted to the ped the way the title posts one (0x57b7b60:
@@ -1093,6 +1119,8 @@ static BASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::ne
 static WANTED_MOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// The title's threshold of a level (see [`WANTED_THRESHOLD`]) once [`level_hook`] replaces its level function.
 static WANTED_THRESHOLDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The player's crimes [`crime_hook`] kept from being reported.
+static CRIMES_STOPPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Levels over 0 seen while never wanted, which the hooks should have made impossible, that were logged.
 static WANTED_SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// Losses of the player's health logged since Invulnerable was turned on.
@@ -1578,6 +1606,29 @@ impl Game {
         }
         jot(format_args!("explosion type {kind} asked at {:.1}, {:.1}, {:.1}; held:{held}", at[0], at[1], at[2]));
         Ok(())
+    }
+
+    /// The ped a pool ticket is for: its place in the pool under the record's generation.
+    fn ped_of(&self, ticket: u32) -> Option<usize> {
+        let reference = self.function(PED_POOL_REF)?;
+        let pool = read_u64(Self::global(reference, 7)?)? as usize;
+        let storage = read_u64(pool + POOL_STORAGE_AT)? as usize;
+        let size = read_u32(pool + POOL_SIZE_AT)? as usize;
+        (storage > 0x10000 && ticket & 0x1_ffff != 0x1_ffff).then_some(storage + (ticket & 0x1_ffff) as usize * size)
+    }
+
+    /// The points and the level of the pursuit the game keeps for a ped's wanted state, when it has one.
+    ///
+    /// # Safety
+    /// On the title's thread, from the deferred call.
+    unsafe fn pursuit(&self, ped: usize) -> Option<(i32, i32)> {
+        let of = self.function(PURSUIT_OF)?;
+        // SAFETY: the address was checked to hold the title's function, whose arguments these are.
+        let of: unsafe extern "win64" fn(u32, u32, u32) -> usize = unsafe { std::mem::transmute(of) };
+        let id = read_u32(ped + ENTITY_ID_AT)?;
+        // SAFETY: the title's own lookup, called as its setter of a wanted level calls it.
+        let pursuit = Some(unsafe { of(id, 0, 0) }).filter(|p| *p > 0x10000)?;
+        Some((read_u32(pursuit + PURSUIT_POINTS_AT)? as i32, read_u32(pursuit + PURSUIT_LEVEL_AT)? as i32))
     }
 
     /// The player's wanted state, when the game has one for it.
@@ -2114,7 +2165,8 @@ impl Game {
         let set = self.at(Site::WantedSet).ok_or("not found in this game build")?;
         // SAFETY: forwarded from this function's contract.
         let now = unsafe { self.wanted_level(ped) }.ok_or("no wanted state yet")?;
-        if now != level {
+        // Level 0 is the title's full clear, which also calls the police off: run even with no star shown.
+        if now != level || level == 0 {
             // SAFETY: the address of the title's function, found by its pattern.
             let set: unsafe extern "win64" fn(usize, i32, u32, u32, u32) = unsafe { std::mem::transmute(set) };
             // The flags the title's own two cheats pass: (0, 1, 1) to raise, (1, 1, 1) to lower.
@@ -2155,8 +2207,9 @@ impl Game {
             }
             Action::NeverWanted(on) => {
                 NEVER_WANTED.store(on, Relaxed);
-                // Stars there already go once; from then on the points hook lets none come.
-                if on && let Some(ped) = self.ped() && unsafe { self.wanted_level(ped) }.is_some_and(|l| l > 0) {
+                // Stars and police there already go once; from then on the hooks let none come.
+                if on {
+                    // SAFETY: forwarded from this function's contract.
                     let _ = unsafe { self.set_wanted(0) };
                 }
                 Ok(if on { "never wanted: on" } else { "never wanted: off" }.into())
@@ -2599,17 +2652,27 @@ impl Game {
         // A net under the hooks, which should leave nothing to catch: a level seen while never wanted is
         // logged (it means a way to the stars the hooks miss) and cleared. Without the hooks (another build)
         // this is all there is.
+        // The same for what the police go by with no star shown: points in the state, or in its pursuit.
         if NEVER_WANTED.load(Relaxed)
+            && FRAMES.load(Relaxed).is_multiple_of(30)
             && let Some(ped) = self.ped()
-            // SAFETY: forwarded from this function's contract.
-            && let Some(level) = unsafe { self.wanted_level(ped) }.filter(|l| *l > 0)
         {
-            if WANTED_MOST.load(Relaxed) != 0 && WANTED_SEEN.fetch_add(1, Relaxed) < 20 {
-                tracing::warn!(level, "Trainer: never wanted: a wanted level got past the hooks; cleared");
-                jot(format_args!("never wanted: wanted level {level} got past the hooks; cleared"));
-            }
             // SAFETY: forwarded from this function's contract.
-            let _ = unsafe { self.set_wanted(0) };
+            let level = unsafe { self.wanted_level(ped) }.unwrap_or(0);
+            // SAFETY: forwarded from this function's contract.
+            let points = unsafe { self.wanted_state(ped) }.and_then(|s| read_u32(s + WANTED_POINTS_AT)).unwrap_or(0) as i32;
+            // SAFETY: forwarded from this function's contract.
+            let (chase_points, chase_level) = unsafe { self.pursuit(ped) }.unwrap_or((0, 0));
+            if level > 0 || points > 0 || chase_points > 0 || chase_level > 0 {
+                if WANTED_MOST.load(Relaxed) != 0 && WANTED_SEEN.fetch_add(1, Relaxed) < 20 {
+                    tracing::warn!(level, points, chase_points, chase_level, "Trainer: never wanted: got past the hooks; cleared");
+                    jot(format_args!(
+                        "never wanted: level {level}, points {points}, pursuit points {chase_points} and level {chase_level} got past the hooks; cleared"
+                    ));
+                }
+                // SAFETY: forwarded from this function's contract.
+                let _ = unsafe { self.set_wanted(0) };
+            }
         }
         // Explosive rounds: where the player's bullets landed, an explosion each (landings close together
         // share one, and a frame sets off a few at most).
@@ -2966,6 +3029,28 @@ unsafe extern "win64" fn points_hook(state: usize, points: i32) -> i32 {
     kept
 }
 
+/// Runs before the title's report of a crime (see [`CRIME_REPORT`]): while [`NEVER_WANTED`] a crime of the
+/// player's is swapped for one with no offender, which the report returns from at once.
+#[cfg(windows)]
+unsafe extern "C" fn crime_hook(regs: *mut crate::callhook::Regs) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !NEVER_WANTED.load(Relaxed) {
+        return;
+    }
+    let Some(game) = GAME.get() else { return };
+    // SAFETY: the thunk's saved registers, ours for the length of this call.
+    let crime = unsafe { (*regs).rcx } as usize;
+    let Some(offender) = read_u32(crime + CRIME_OFFENDER_AT).and_then(|ticket| game.ped_of(ticket)) else { return };
+    if game.ped() != Some(offender) {
+        return;
+    }
+    if CRIMES_STOPPED.fetch_add(1, Relaxed) < 20 {
+        jot(format_args!("never wanted: a crime of the player's (type {:#x}) not reported", read_u32(crime + CRIME_TYPE_AT).unwrap_or(0)));
+    }
+    // SAFETY: as above; the report only reads the offender of the crime it is given before it returns.
+    unsafe { (*regs).rcx = NO_CRIME.as_ptr() as u64 };
+}
+
 /// Runs in place of the title's level of a number of wanted points (see [`WANTED_LEVEL_OF`]): 0 while
 /// [`NEVER_WANTED`], else what the title's function gives, worked out the same way.
 #[cfg(windows)]
@@ -3087,6 +3172,18 @@ pub unsafe fn start(base: usize, info: &larp_pe::ImageInfo) -> Result<String, St
     match unsafe { hook_wanted(&game) } {
         Ok(()) => tracing::info!("Trainer: never wanted stops wanted points and levels where the game works them out"),
         Err(why) => tracing::warn!("Trainer: never wanted clears the wanted level instead: {why}"),
+    }
+    // SAFETY: forwarded from this function's contract; the report's first bytes are checked first.
+    match game
+        .function(CRIME_REPORT)
+        .ok_or_else(|| "the title's crime report is not the one expected".to_owned())
+        .and_then(|at| unsafe { crate::callhook::hook_entry(at, &CRIME_REPORT.1[..CRIME_PROLOGUE], crime_hook) }.map_err(|e| e.to_string()))
+    {
+        Ok(()) => tracing::info!("Trainer: never wanted keeps the player's crimes from being reported"),
+        Err(why) => {
+            tracing::warn!("Trainer: never wanted cannot stop crime reports: {why}");
+            jot(format_args!("never wanted: crime reports are not stopped: {why}"));
+        }
     }
     // SAFETY: forwarded from this function's contract; hook_entry checks the prologue first.
     match unsafe { crate::callhook::hook_entry(base + BUY_GRANT.0, &BUY_GRANT.1, buy_grant) } {
