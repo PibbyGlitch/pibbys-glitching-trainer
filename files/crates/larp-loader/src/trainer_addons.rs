@@ -44,7 +44,7 @@ pub fn set_drive_boost(level: i32) -> String {
         0 => "driving boost off".into(),
         n => {
             let (_, top) = DRIVE_BOOST_LEVELS[n as usize - 1];
-            format!("driving boost {n}: up to {:.0} km/h while the gas is held", top * 3.6)
+            format!("driving boost {n} (work in progress, may not work): up to {:.0} km/h while the gas is held", top * 3.6)
         }
     }
 }

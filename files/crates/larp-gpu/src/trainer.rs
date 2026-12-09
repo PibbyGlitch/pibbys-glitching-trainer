@@ -382,7 +382,7 @@ const PAGES: &[(&str, &[Line])] = &[
             Line::Page("Cheat vehicles", CHEAT_VEHICLES),
             Line::Do("Repair vehicle", Ask::RepairVehicle),
             Line::Toggle("Indestructible vehicle", Flag::VehicleInvulnerable),
-            Line::Slider("Driving boost", Slider::DriveBoost),
+            Line::Slider("Driving boost (WIP)", Slider::DriveBoost),
             Line::Show("Last spawned", Readout::LastVehicle),
         ],
     ),

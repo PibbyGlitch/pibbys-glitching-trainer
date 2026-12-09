@@ -1,8 +1,9 @@
 # Pibbys Glitching Trainer
 
 A trainer for **larp** (https://github.com/larpcity/larp): an F4 menu with
-player, weapons, police, vehicles (including a driving boost), teleport, time
-and weather, and chaos options, plus a build screen and a launcher.
+player, weapons, police, vehicles, teleport, time and weather, and chaos
+options, plus a build screen and a launcher. The driving boost (Vehicles page)
+is a work in progress and may not work.
 
 It is an add-on. `Install.cmd` drops it into a larp folder, and larp itself
 stays as released, so new larp releases can be taken at any time.
@@ -60,6 +61,12 @@ larp, pulls larp's newest release, and puts the trainer back.
 
 If it says larp changed where the trainer hooks in, nothing was changed: the
 hook lines need adjusting for that larp release.
+
+## Updating the trainer
+
+Run `Update-Trainer.cmd`, then `Larp\Build.cmd`. It takes the trainer out of
+larp, pulls the trainer's newest version, and puts it back. If the update
+fails, the version you had goes back in.
 
 ## Changing the trainer
 

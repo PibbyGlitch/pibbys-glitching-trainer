@@ -1,10 +1,11 @@
 # Pibbys Glitching Trainer: puts the trainer into a larp folder, updates larp, or copies trainer edits back here.
 #   -Do install   copy files\ into larp and add the hook lines (hooks.patch); safe to run again
 #   -Do update    take the trainer out, pull larp's newest release, put the trainer back
+#   -Do update-trainer   take the trainer out, pull the trainer's newest version, put it in
 #   -Do export    copy the trainer's files and hook lines from larp back into this folder
 #   -Larp <path>  the larp folder (default: the folder this one is in, Larp\trainer)
 # larp's git is told to ignore this folder and the trainer's files (.git\info\exclude, never committed).
-param([ValidateSet('install', 'update', 'export')][string]$Do = 'install', [string]$Larp = "$PSScriptRoot\..", [switch]$NoPause)
+param([ValidateSet('install', 'update', 'update-trainer', 'export')][string]$Do = 'install', [string]$Larp = "$PSScriptRoot\..", [switch]$NoPause)
 
 $files = "$PSScriptRoot\files"
 $patch = "$PSScriptRoot\hooks.patch"
@@ -47,6 +48,12 @@ function Hide {
     if ($missing) { Add-Content $exclude $missing }
 }
 
+function TakeOut {
+    if (-not (Unchanged)) { Finish 'The trainer in larp has edits not saved here. Run Export.cmd first. Nothing was changed.' 1 }
+    git -C $Larp checkout -- (Hooked)
+    foreach ($rel in Ours) { Remove-Item (Join-Path $Larp $rel) -ErrorAction SilentlyContinue }
+}
+
 function Install {
     Hide
     git -C $Larp apply --reverse --check $patch 2>$null
@@ -71,10 +78,16 @@ switch ($Do) {
         Install
         Finish "Trainer installed in $Larp. Run Build.cmd there, then Play-Test.cmd." 0
     }
+    'update-trainer' {
+        TakeOut
+        git -C $PSScriptRoot pull --ff-only
+        $pulled = $LASTEXITCODE -eq 0
+        Install
+        if (-not $pulled) { Finish 'The trainer could not update (see above). The version you had is back in.' 1 }
+        Finish "Trainer updated to $(git -C $PSScriptRoot log --oneline -1). Run Build.cmd in $Larp." 0
+    }
     'update' {
-        if (-not (Unchanged)) { Finish 'The trainer in larp has edits not saved here. Run Export.cmd first. Nothing was changed.' 1 }
-        git -C $Larp checkout -- (Hooked)
-        foreach ($rel in Ours) { Remove-Item (Join-Path $Larp $rel) -ErrorAction SilentlyContinue }
+        TakeOut
         git -C $Larp pull --ff-only
         if ($LASTEXITCODE -ne 0) { Finish 'larp could not update (see above). The trainer is out; run Install.cmd to put it back.' 1 }
         Install
