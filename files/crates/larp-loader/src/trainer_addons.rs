@@ -20,10 +20,11 @@
 //! keeps the last place once it is closed; placing a marker puts the cursor on it. Where the marker itself is
 //! kept was not found. The height there is the map's own model's, where the cursor's ray meets it (0x2a7d690):
 //! near the ground's (1.76 by the sea, 25.5 inland) but not it, and a ped's place is its middle (a teleport
-//! to it put the player under the ground, 2026-12-09). So the player arrives a little above the place and
-//! drops to it, kept from harm meanwhile ([`TRAVEL_GUARD`]).
-//! The player is moved by the game's own teleport of a ped (`trainer_actions`), and put back above the place
-//! a few more times while the place loads. Floats written into the ped's position did not do: they are metres
+//! to it put the player under the ground, 2026-12-09; 10 m above it did so twice more). So the player is put
+//! on the ground the game's own probe finds there (`trainer_actions`); where the place is not loaded yet the
+//! probe finds none, and the player is held well above the place until it does, kept from harm meanwhile
+//! ([`TRAVEL_GUARD`]).
+//! The player is moved by the game's own teleport of a ped (`trainer_actions`). Floats written into the ped's position did not do: they are metres
 //! from the corner of a 32 m cell the ped names beside them, and what else keeps the ped's place put the
 //! player back where it had stood once the writing stopped (the user, 2026-12-09: slung back each time).
 //!
@@ -137,20 +138,19 @@ pub fn player_gravity(ped: Option<usize>, gravity: Option<f32>) {
 /// The map's manager, and where it keeps the place in the world its cursor was last over.
 const MAP_MANAGER: usize = 0x74f_c260;
 const MAP_POINTED_AT: usize = 0x430;
-/// How far above the map's height (m) the player arrives; from how far away (m) it is put back there while
-/// the place loads, how many more times, and the frames between.
-const TRAVEL_ABOVE: f32 = 10.0;
-const TRAVEL_FAR: f32 = 300.0;
-const TRAVEL_TIMES: u32 = 3;
+/// How far above the map's height (m) the player is held while a place loads, how many times at most the
+/// ground is looked for there, and the frames between.
+pub const TRAVEL_ABOVE: f32 = 80.0;
+const TRAVEL_TIMES: u32 = 20;
 const TRAVEL_EVERY: u32 = 30;
 /// How long after it is let go the player is kept from harm: the fall.
 pub const TRAVEL_GUARD: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// A place the player is put back at while it loads: the place, the frames left.
+/// A place the player is held at while it loads: the place, the frames left.
 #[cfg(windows)]
 static TRAVEL: std::sync::Mutex<Option<([f32; 3], u32)>> = std::sync::Mutex::new(None);
 
-/// The place above where the map's cursor was last.
+/// Where the map's cursor was last, with the map's height.
 #[cfg(windows)]
 pub fn map_place(base: usize) -> Result<[f32; 3], String> {
     let manager = read_u64(base + MAP_MANAGER).filter(|m| *m > 0x10000).ok_or("the map is not there yet")?;
@@ -158,14 +158,13 @@ pub fn map_place(base: usize) -> Result<[f32; 3], String> {
     if !at.iter().all(|v| v.is_finite() && v.abs() < 20_000.0) || (at[0] == 0.0 && at[1] == 0.0) {
         return Err("open the map and point at a place first".into());
     }
-    Ok([at[0], at[1], at[2] + TRAVEL_ABOVE])
+    Ok(at)
 }
 
-/// The player, just sent from `from` to `to`, is to be put back there a few more times when that was far.
+/// The player, just sent to `to`, is held there while the ground under it is looked for; `None` ends it.
 #[cfg(windows)]
-pub fn travel_on(from: Option<[f32; 3]>, to: [f32; 3]) {
-    let far = from.is_none_or(|from| (from[0] - to[0]).hypot(from[1] - to[1]) > TRAVEL_FAR);
-    *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = far.then_some((to, TRAVEL_TIMES * TRAVEL_EVERY));
+pub fn travel_on(to: Option<[f32; 3]>) {
+    *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = to.map(|to| (to, TRAVEL_TIMES * TRAVEL_EVERY));
 }
 
 /// Whether the player is being held over a place travelled to.
@@ -174,7 +173,7 @@ pub fn travelling() -> bool {
     TRAVEL.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
-/// Each frame, on the game's thread: the place the player is to be put back at now, when it is time.
+/// Each frame, on the game's thread: the place the player is held at, when it is time to look for its ground.
 #[cfg(windows)]
 pub fn travel() -> Option<[f32; 3]> {
     let mut travel = TRAVEL.lock().unwrap_or_else(|e| e.into_inner());

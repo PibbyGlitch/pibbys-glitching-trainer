@@ -1,8 +1,8 @@
 diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
-index 485c3a0a..240549a2 100644
+index 7ef2d19b..b6323095 100644
 --- a/apps/larp/src/run.rs
 +++ b/apps/larp/src/run.rs
-@@ -273,6 +273,22 @@ pub fn run(
+@@ -274,6 +274,22 @@ pub fn run(
      // Keyboard driving and the vehicle camera auto-center switch (both opt-in).
      // SAFETY: the mapped title image; no title thread runs yet.
      unsafe { larp_hle::vehicle::install(&hash, image.base()) };
@@ -25,7 +25,7 @@ index 485c3a0a..240549a2 100644
      let late = LateDlls {
          host: resolver.host.clone(),
          title_dir: title_dir.to_owned(),
-@@ -1050,3 +1066,60 @@ mod quiet_title_watchdog_tests {
+@@ -1081,3 +1097,60 @@ mod quiet_title_watchdog_tests {
          assert!(finished.load(Ordering::Acquire));
      }
  }
@@ -100,10 +100,10 @@ index a5fa043f..e9ddf1a2 100644
      "Win32_Devices_Display",
      "Win32_Graphics_Direct3D",
 diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
-index 3ddd490a..c665bdce 100644
+index c3ba86ff..c34406bc 100644
 --- a/crates/larp-gpu/src/lib.rs
 +++ b/crates/larp-gpu/src/lib.rs
-@@ -93,6 +93,7 @@ pub mod list;
+@@ -94,6 +94,7 @@ pub mod list;
  #[cfg(feature = "diagnostics")]
  mod loopreport;
  pub mod object;
@@ -221,7 +221,7 @@ index 98a15af7..15a85735 100644
          };
          super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
 diff --git a/crates/larp-hle/src/lib.rs b/crates/larp-hle/src/lib.rs
-index 205d9c70..77f98851 100644
+index b8c256e7..f24d0db6 100644
 --- a/crates/larp-hle/src/lib.rs
 +++ b/crates/larp-hle/src/lib.rs
 @@ -44,6 +44,7 @@ pub mod vehicle;

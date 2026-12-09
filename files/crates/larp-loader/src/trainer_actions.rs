@@ -1102,6 +1102,13 @@ struct Vector([f32; 4]);
 const PED_TELEPORT: (usize, [u8; 15]) = (0x1ca_ad40, [0x48, 0x83, 0xec, 0x58, 0xc5, 0xf8, 0x28, 0x02, 0x8a, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00]);
 const PED_TELEPORT_SLOT: usize = 76 * 8;
 const NO_HEADING: f32 = -10.0;
+/// The game's height of the ground under a place, `(x, y) -> z`: a probe from 1200 m down to -1200 m, which
+/// its placing of a ped at coordinates asks (0x1e18bf4) when it is given no height. 20 when nothing is hit,
+/// as where the place is not loaded.
+const GROUND_HEIGHT: (usize, [u8; 12]) = (0xfd_ba70, [0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x08, 0x0e, 0x00, 0x00]);
+const NO_GROUND: f32 = 20.0;
+/// How far above the ground it stands on a ped's place is (m).
+const PED_STANDS: f32 = 1.0;
 
 /// The game's setter of a vehicle's lock (`(lock component, state, 0, 0)`), as its key cloner calls it with 1
 /// on a car it opened; see `trainer_addons`.
@@ -1409,6 +1416,33 @@ impl Game {
         unsafe { teleport(ped, &place, NO_HEADING, 0, 1, 0, 1, 0, 1, 1, 1) };
         jot(format_args!("teleport: to {to:?}, now at {:?}", self.position()));
         Ok(())
+    }
+
+    /// The height of the ground under `(x, y)`, where the game finds any.
+    ///
+    /// # Safety
+    /// On the title's thread, from the deferred call.
+    unsafe fn ground(&self, x: f32, y: f32) -> Option<f32> {
+        let find = self.function(GROUND_HEIGHT)?;
+        // SAFETY: the game's own function, checked by its first bytes.
+        let find: unsafe extern "win64" fn(f32, f32) -> f32 = unsafe { std::mem::transmute(find) };
+        // SAFETY: called as the game calls it, on its thread.
+        let z = unsafe { find(x, y) };
+        (z.is_finite() && z != NO_GROUND && z.abs() < 1200.0).then_some(z)
+    }
+
+    /// The player put on the ground under `at` if the game finds it, or else held above it; whether it was found.
+    ///
+    /// # Safety
+    /// On the title's thread, from the deferred call.
+    unsafe fn land(&self, at: [f32; 3]) -> Result<bool, String> {
+        // SAFETY: forwarded from this function's contract.
+        let ground = unsafe { self.ground(at[0], at[1]) };
+        jot(format_args!("teleport: ground {ground:?} under {at:?}"));
+        let to = [at[0], at[1], ground.map_or(at[2], |ground| ground + PED_STANDS)];
+        // SAFETY: forwarded from this function's contract.
+        unsafe { self.teleport(to) }?;
+        Ok(ground.is_some())
     }
 
     fn forward(&self) -> Option<[f32; 3]> {
@@ -1755,7 +1789,7 @@ impl Game {
             HEALTH_FULL, HEALTH_DELTA, WANTED_POINTS_SET, WANTED_POINTS_MOST, WANTED_LEVEL_OF, WANTED_THRESHOLD,
             EVENT_NEW, THREAT_EVENT, POST_EVENT, MESSAGE_NEW, PED_POOL_REF, COMBAT_GET, VEHICLE_SPAWN, MODEL_INFO,
             TEXT_LOOKUP, DEFINITIONS, DEFINITION_OF, GIVE_WEAPON, GRAVITY_SET, VEHICLE_REPAIR, VEHICLE_PARTS_OF,
-            VEHICLE_PART_RESET, ADD_EXPLOSION, LOCK_SET, PED_TELEPORT,
+            VEHICLE_PART_RESET, ADD_EXPLOSION, LOCK_SET, PED_TELEPORT, GROUND_HEIGHT,
         )
     }
 
@@ -2424,17 +2458,19 @@ impl Game {
                 Ok(format!("teleported {metres} m ahead"))
             }
             Action::TeleportMap => {
-                let (from, to) = (self.position(), crate::trainer_addons::map_place(self.base)?);
+                let at = crate::trainer_addons::map_place(self.base)?;
+                let to = [at[0], at[1], at[2] + crate::trainer_addons::TRAVEL_ABOVE];
                 // SAFETY: forwarded from this function's contract.
-                unsafe { self.teleport(to) }?;
-                crate::trainer_addons::travel_on(from, to);
+                let landed = unsafe { self.land(to) }?;
+                crate::trainer_addons::travel_on((!landed).then_some(to));
                 if HEALTH_UPDATE.load(Relaxed) != 0 {
                     let until = std::time::Instant::now() + crate::trainer_addons::TRAVEL_GUARD;
                     let mut guard = FALL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
                     let before = guard.map_or_else(|| INVULNERABLE.swap(true, Relaxed), |(_, before)| before);
                     *guard = Some((until, before));
                 }
-                Ok(format!("teleported to the map's cursor ({:.0}, {:.0}); you drop in unharmed", to[0], to[1]))
+                let how = if landed { "" } else { ": held above it until the ground loads" };
+                Ok(format!("teleported to the map's cursor ({:.0}, {:.0}){how}", to[0], to[1]))
             }
             // SAFETY: forwarded from this function's contract.
             Action::Brawl => unsafe { self.brawl() },
@@ -2763,7 +2799,9 @@ impl Game {
         }
         if let Some(to) = crate::trainer_addons::travel() {
             // SAFETY: forwarded from this function's contract.
-            let _ = unsafe { self.teleport(to) };
+            if unsafe { self.land(to) } != Ok(false) {
+                crate::trainer_addons::travel_on(None);
+            }
         }
         {
             let mut guard = FALL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
