@@ -18,9 +18,10 @@
 //! moved): the manager (the pointer at image + 0x74fc260, which larp's own map mouse uses) keeps the place in
 //! the world the map's cursor is over at +0x430, three floats. It follows the cursor while the map is open and
 //! keeps the last place once it is closed; placing a marker puts the cursor on it. Where the marker itself is
-//! kept was not found. The height there is not the ground's (it read 1.76, 0.5 or -0.39 all over the map, and
-//! a teleport to it put the player under the ground, 2026-12-09), so the player arrives well above the place
-//! and falls to it, kept from harm meanwhile ([`TRAVEL_GUARD`]).
+//! kept was not found. The height there is the map's own model's, where the cursor's ray meets it (0x2a7d690):
+//! near the ground's (1.76 by the sea, 25.5 inland) but not it, and a ped's place is its middle (a teleport
+//! to it put the player under the ground, 2026-12-09). So the player arrives a little above the place and
+//! drops to it, kept from harm meanwhile ([`TRAVEL_GUARD`]).
 //! The player is moved by the game's own teleport of a ped (`trainer_actions`), and put back above the place
 //! a few more times while the place loads. Floats written into the ped's position did not do: they are metres
 //! from the corner of a 32 m cell the ped names beside them, and what else keeps the ped's place put the
@@ -136,9 +137,10 @@ pub fn player_gravity(ped: Option<usize>, gravity: Option<f32>) {
 /// The map's manager, and where it keeps the place in the world its cursor was last over.
 const MAP_MANAGER: usize = 0x74f_c260;
 const MAP_POINTED_AT: usize = 0x430;
-/// How far above the map's height (m) the player arrives, how many more times it is put back there while the
-/// place loads, and the frames between.
-const TRAVEL_ABOVE: f32 = 80.0;
+/// How far above the map's height (m) the player arrives; from how far away (m) it is put back there while
+/// the place loads, how many more times, and the frames between.
+const TRAVEL_ABOVE: f32 = 10.0;
+const TRAVEL_FAR: f32 = 300.0;
 const TRAVEL_TIMES: u32 = 3;
 const TRAVEL_EVERY: u32 = 30;
 /// How long after it is let go the player is kept from harm: the fall.
@@ -159,10 +161,11 @@ pub fn map_place(base: usize) -> Result<[f32; 3], String> {
     Ok([at[0], at[1], at[2] + TRAVEL_ABOVE])
 }
 
-/// The player, just sent to `to`, is to be put back there a few more times.
+/// The player, just sent from `from` to `to`, is to be put back there a few more times when that was far.
 #[cfg(windows)]
-pub fn travel_on(to: [f32; 3]) {
-    *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, TRAVEL_TIMES * TRAVEL_EVERY));
+pub fn travel_on(from: Option<[f32; 3]>, to: [f32; 3]) {
+    let far = from.is_none_or(|from| (from[0] - to[0]).hypot(from[1] - to[1]) > TRAVEL_FAR);
+    *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = far.then_some((to, TRAVEL_TIMES * TRAVEL_EVERY));
 }
 
 /// Whether the player is being held over a place travelled to.

@@ -2424,17 +2424,17 @@ impl Game {
                 Ok(format!("teleported {metres} m ahead"))
             }
             Action::TeleportMap => {
-                let to = crate::trainer_addons::map_place(self.base)?;
+                let (from, to) = (self.position(), crate::trainer_addons::map_place(self.base)?);
                 // SAFETY: forwarded from this function's contract.
                 unsafe { self.teleport(to) }?;
-                crate::trainer_addons::travel_on(to);
+                crate::trainer_addons::travel_on(from, to);
                 if HEALTH_UPDATE.load(Relaxed) != 0 {
                     let until = std::time::Instant::now() + crate::trainer_addons::TRAVEL_GUARD;
                     let mut guard = FALL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
                     let before = guard.map_or_else(|| INVULNERABLE.swap(true, Relaxed), |(_, before)| before);
                     *guard = Some((until, before));
                 }
-                Ok(format!("teleported above the map's cursor ({:.0}, {:.0}); you fall in unharmed", to[0], to[1]))
+                Ok(format!("teleported to the map's cursor ({:.0}, {:.0}); you drop in unharmed", to[0], to[1]))
             }
             // SAFETY: forwarded from this function's contract.
             Action::Brawl => unsafe { self.brawl() },
@@ -2774,6 +2774,7 @@ impl Game {
                 Some((until, before)) if now >= until => {
                     INVULNERABLE.store(before, Relaxed);
                     *guard = None;
+                    jot(format_args!("teleport: landed at {:?}", self.position()));
                 }
                 _ => {}
             }
