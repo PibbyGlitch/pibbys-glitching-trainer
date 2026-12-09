@@ -1,5 +1,5 @@
 diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
-index 485c3a0a..300e0422 100644
+index 485c3a0a..bcd51eb0 100644
 --- a/apps/larp/src/run.rs
 +++ b/apps/larp/src/run.rs
 @@ -273,6 +273,22 @@ pub fn run(
@@ -25,7 +25,7 @@ index 485c3a0a..300e0422 100644
      let late = LateDlls {
          host: resolver.host.clone(),
          title_dir: title_dir.to_owned(),
-@@ -1050,3 +1066,58 @@ mod quiet_title_watchdog_tests {
+@@ -1050,3 +1066,59 @@ mod quiet_title_watchdog_tests {
          assert!(finished.load(Ordering::Acquire));
      }
  }
@@ -77,6 +77,7 @@ index 485c3a0a..300e0422 100644
 +        wanted: i.wanted,
 +        vehicles: i.vehicles,
 +        last_vehicle: i.last_vehicle,
++        vehicle_groups: i.vehicle_groups,
 +        weathers: i.weathers,
 +        weapons: i.weapons,
 +        guns: i.guns,

@@ -78,6 +78,8 @@ pub struct Status {
     /// The game's vehicles by name, empty where it has none; [`Ask::Model`] counts in this order.
     pub vehicles: Vec<String>,
     pub last_vehicle: Option<usize>,
+    /// The place in [`VEHICLE_GROUPS`] of each of [`Status::vehicles`], 255 for none.
+    pub vehicle_groups: Vec<u8>,
     pub weathers: Vec<String>,
     /// The game's weapons by name, empty where it has none.
     pub weapons: Vec<String>,
@@ -163,6 +165,8 @@ enum Slider {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pick {
     Vehicles,
+    /// The vehicles of one of [`VEHICLE_GROUPS`].
+    VehicleGroup(u8),
     /// A gun given now.
     GiveNow,
     Details,
@@ -223,6 +227,21 @@ const CHAOS: usize = 7;
 const INFO: usize = 8;
 const CHEAT_VEHICLES: usize = 9;
 const CLOTHING: usize = 10;
+const VEHICLE_TYPES: usize = 11;
+
+/// The groups the vehicles are listed in, as the game's type and class of each sorts them.
+const VEHICLE_GROUPS: [&str; 10] = [
+    "Cars",
+    "Pickups and off-road",
+    "Vans and campers",
+    "Trucks and machinery",
+    "Service and military",
+    "Bikes and quads",
+    "Boats",
+    "Aircraft",
+    "Trains",
+    "Trailers",
+];
 
 /// How many explosion types the slider goes through before it wraps; the game gives a type past its own
 /// list a default one of its own.
@@ -292,6 +311,15 @@ fn holds_words(name: &str, search: &str) -> bool {
 /// The places in `items` of those that match `search`.
 fn shown(items: &[String], search: &str) -> Vec<usize> {
     (0..items.len()).filter(|&i| holds_words(&items[i], search)).collect()
+}
+
+/// The items an open list shows: those the search holds, and of a group of vehicles only that group's.
+fn listed(status: &Status, what: Pick, items: &[String], search: &str) -> Vec<usize> {
+    let mut shown = shown(items, search);
+    if let Pick::VehicleGroup(group) = what {
+        shown.retain(|&i| status.vehicle_groups.get(i) == Some(&group));
+    }
+    shown
 }
 
 /// The first of `rows` lines shown so that line `at` of `len` sits near the middle.
@@ -377,6 +405,7 @@ const PAGES: &[(&str, &[Line])] = &[
         "Vehicles",
         &[
             Line::Pick("Find a vehicle", Pick::Vehicles),
+            Line::Page("Vehicles by type", VEHICLE_TYPES),
             Line::Do("Random vehicle", Ask::RandomVehicle),
             Line::Page("Cheat vehicles", CHEAT_VEHICLES),
             Line::Do("Repair vehicle", Ask::RepairVehicle),
@@ -454,6 +483,21 @@ const PAGES: &[(&str, &[Line])] = &[
             Line::Do("Nearby peds: strip", Ask::Clothes(3, 0)),
             Line::Do("Nearby peds: clothes back", Ask::Clothes(5, 0)),
             Line::Do("Write a clothing report", Ask::Clothes(7, 0)),
+        ],
+    ),
+    (
+        "Vehicles by type",
+        &[
+            Line::Pick(VEHICLE_GROUPS[0], Pick::VehicleGroup(0)),
+            Line::Pick(VEHICLE_GROUPS[1], Pick::VehicleGroup(1)),
+            Line::Pick(VEHICLE_GROUPS[2], Pick::VehicleGroup(2)),
+            Line::Pick(VEHICLE_GROUPS[3], Pick::VehicleGroup(3)),
+            Line::Pick(VEHICLE_GROUPS[4], Pick::VehicleGroup(4)),
+            Line::Pick(VEHICLE_GROUPS[5], Pick::VehicleGroup(5)),
+            Line::Pick(VEHICLE_GROUPS[6], Pick::VehicleGroup(6)),
+            Line::Pick(VEHICLE_GROUPS[7], Pick::VehicleGroup(7)),
+            Line::Pick(VEHICLE_GROUPS[8], Pick::VehicleGroup(8)),
+            Line::Pick(VEHICLE_GROUPS[9], Pick::VehicleGroup(9)),
         ],
     ),
 ];
@@ -988,7 +1032,7 @@ impl Trainer {
     /// A list's items as the menu shows them.
     fn items(status: &Status, what: Pick) -> Vec<String> {
         match what {
-            Pick::Vehicles => (0..status.vehicles.len()).map(|i| Self::vehicle_label(status, i)).collect(),
+            Pick::Vehicles | Pick::VehicleGroup(_) => (0..status.vehicles.len()).map(|i| Self::vehicle_label(status, i)).collect(),
             Pick::GiveNow => (0..status.guns.len()).map(|i| Self::label(&status.guns, i)).collect(),
             Pick::Details => status.details.iter().flat_map(|d| wrapped(d, DETAIL_WIDTH)).collect(),
             Pick::Outfit | Pick::OutfitNear => status.outfits.clone(),
@@ -1000,7 +1044,7 @@ impl Trainer {
         let at = match what {
             Pick::Vehicles => self.model as usize,
             Pick::GiveNow => self.give as usize,
-            Pick::Details => 0,
+            Pick::Details | Pick::VehicleGroup(_) => 0,
             Pick::Outfit | Pick::OutfitNear => self.outfit as usize,
         };
         let n = Self::items(&Self::status(), what).len();
@@ -1010,7 +1054,7 @@ impl Trainer {
     /// The item at `index` of a whole list picked: the game asked.
     fn choose(&mut self, what: Pick, index: usize) {
         match what {
-            Pick::Vehicles => {
+            Pick::Vehicles | Pick::VehicleGroup(_) => {
                 self.model = index as u32;
                 Self::ask(Ask::Model(self.model));
             }
@@ -1030,8 +1074,9 @@ impl Trainer {
     /// A key on an open list.
     fn pick_key(&mut self, vk: u16) {
         let Some(p) = &mut self.picking else { return };
-        let items = Self::items(&Self::status(), p.what);
-        let shown = shown(&items, &p.search);
+        let status = Self::status();
+        let items = Self::items(&status, p.what);
+        let shown = listed(&status, p.what, &items, &p.search);
         let last = shown.len().saturating_sub(1);
         let page = ROWS as usize;
         let mut chosen = None;
@@ -1072,17 +1117,18 @@ impl Trainer {
     fn pick_view(p: &mut Picking, status: &Status, fresh: Option<String>) -> View {
         let name = match p.what {
             Pick::Vehicles => "Vehicles",
+            Pick::VehicleGroup(group) => VEHICLE_GROUPS.get(group as usize).copied().unwrap_or("Vehicles"),
             Pick::GiveNow => "Give gun now",
             Pick::Details => "Details",
             Pick::Outfit => "Wear",
             Pick::OutfitNear => "Nearby peds wear",
         };
         let last_one = match p.what {
-            Pick::Vehicles => status.last_vehicle,
+            Pick::Vehicles | Pick::VehicleGroup(_) => status.last_vehicle,
             Pick::GiveNow | Pick::Details | Pick::Outfit | Pick::OutfitNear => None,
         };
         let items = Self::items(status, p.what);
-        let shown = shown(&items, &p.search);
+        let shown = listed(status, p.what, &items, &p.search);
         let title = if p.search.is_empty() { name.to_owned() } else { format!("\u{201c}{}\u{201d}", p.search.trim_end()) };
         let empty = |line: &str, hint: &str| View {
             title: title.clone(),
@@ -1117,7 +1163,7 @@ impl Trainer {
                 let enter = match p.what {
                     Pick::Details => "read only",
                     Pick::Outfit | Pick::OutfitNear => "Enter wear",
-                    Pick::Vehicles | Pick::GiveNow => "Enter spawn",
+                    Pick::Vehicles | Pick::VehicleGroup(_) | Pick::GiveNow => "Enter spawn",
                 };
                 format!("{} of {}   type to search   {enter}", p.at + 1, shown.len())
             }),
@@ -1378,6 +1424,17 @@ mod tests {
             assert_eq!(out.len(), (w * h) as usize);
         }
         assert!(paint(&Trainer::new().view(), 200, 100).is_none());
+    }
+
+    #[test]
+    fn a_group_lists_only_its_own_vehicles() {
+        let mut status = sample();
+        status.vehicle_groups = (0..120).map(|i| if i % 3 == 0 { 6 } else { 0 }).collect();
+        let view = Trainer::pick_view(&mut Picking { what: Pick::VehicleGroup(6), search: String::new(), at: 0 }, &status, None);
+        assert_eq!(view.title, "Boats");
+        assert!(view.footer.starts_with("1 of 40"), "{}", view.footer);
+        let items = Trainer::items(&status, Pick::VehicleGroup(6));
+        assert!(listed(&status, Pick::VehicleGroup(6), &items, "").iter().all(|i| i % 3 == 0));
     }
 
     /// A made-up list of vehicles, some without a name.

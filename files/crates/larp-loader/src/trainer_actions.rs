@@ -557,6 +557,8 @@ pub struct Info {
     pub vehicles: Vec<String>,
     /// The place in [`Info::vehicles`] of the last vehicle spawned.
     pub last_vehicle: Option<usize>,
+    /// The menu's group of each of [`Info::vehicles`], 255 for none.
+    pub vehicle_groups: Vec<u8>,
     /// The game's weather types, in its order.
     pub weathers: Vec<String>,
     /// The game's weapons by name (empty when the game has none for one), once they were listed.
@@ -827,6 +829,38 @@ const MODEL_LIST_HASHES_AT: usize = 0x10;
 /// A model info's kind, in the low three bits of this byte; vehicles are 5 (327 of 48865 models on 1.0.2.1).
 const MODEL_KIND_AT: usize = 0x99;
 const VEHICLE_KIND: u8 = 5;
+/// A vehicle's model info says what it is twice (found 2026-12-09 on 1.0.2.1, by sorting the 327 models on
+/// each byte of their infos): a type at 0x60c (0 on wheels, 1 plane, 2 quad, 5 helicopter, 7 motorbike,
+/// 8 bicycle, 9 boat, 10 kayak, 12 and 13 trains), and at 0x550 the hash of a class that splits the ones on
+/// wheels (119 cars, 16 pickups, 11 vans and so on; 0 for a trailer).
+const MODEL_TYPE_AT: usize = 0x60c;
+const MODEL_CLASS_AT: usize = 0x550;
+/// A vehicle the menu has no group for.
+const NO_GROUP: u8 = 255;
+/// The menu's group of each of [`VEHICLES`], in its order.
+static VEHICLE_GROUPS: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+
+/// The menu's group of a vehicle by its model info, in the order of the menu's page of them: cars, pickups
+/// and off-road, vans and campers, trucks and machinery, service and military, bikes and quads, boats,
+/// aircraft, trains, trailers.
+fn vehicle_group(info: usize) -> u8 {
+    let (Some(kind), Some(class)) = (read_u32(info + MODEL_TYPE_AT), read_u32(info + MODEL_CLASS_AT)) else {
+        return NO_GROUP;
+    };
+    match (kind, class) {
+        (0, 0x0429_48dd | 0xc1cb_cc50) => 1,
+        (0, 0xbb89_a6eb | 0x40ae_4073) => 2,
+        (0, 0xc37a_7332 | 0x2ab5_ace6) => 3,
+        (0, 0x39b7_9911 | 0x5308_ffd7) => 4,
+        (0, 0 | 0x0677_2d36) => 9,
+        (0, _) => 0,
+        (2 | 7 | 8, _) => 5,
+        (9 | 10, _) => 6,
+        (1 | 5, _) => 7,
+        (12 | 13, _) => 8,
+        _ => NO_GROUP,
+    }
+}
 /// Frames between tries at listing the vehicles while the list comes back empty.
 const LIST_RETRY: u64 = 300;
 static LISTED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
@@ -1372,6 +1406,7 @@ impl Game {
             // SAFETY: forwarded from this function's contract.
             last_vehicle: vehicles.iter().position(|(h, _)| *h == last && last != 0),
             vehicles: vehicles.into_iter().map(|(_, name)| name).collect(),
+            vehicle_groups: VEHICLE_GROUPS.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             weathers,
             weapons: weapons.into_iter().map(|(_, name)| name).collect(),
             guns: known_gun_types().iter().map(|(_, name)| name.clone()).collect(),
@@ -1795,6 +1830,9 @@ impl Game {
             let hashes = unsafe { self.list_vehicles() }.unwrap_or_default();
             // SAFETY: forwarded from this function's contract.
             *list = unsafe { self.name_vehicles(hashes) };
+            // SAFETY: forwarded from this function's contract.
+            let groups = list.iter().map(|(hash, _)| unsafe { self.model_info(*hash) }.map_or(NO_GROUP, vehicle_group)).collect();
+            *VEHICLE_GROUPS.lock().unwrap_or_else(|e| e.into_inner()) = groups;
             let named = list.iter().filter(|(_, n)| !n.is_empty()).count();
             tracing::info!(count = list.len(), named, "Trainer: vehicle models");
         }
