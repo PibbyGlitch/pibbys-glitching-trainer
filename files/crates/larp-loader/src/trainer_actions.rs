@@ -593,6 +593,9 @@ static QUEUE: std::sync::Mutex<std::collections::VecDeque<Action>> = std::sync::
 static FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static BROKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static INVULNERABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The player kept from harm for the fall of a teleport to the map: until when, and whether [`INVULNERABLE`]
+/// was on before (it is put back as it was).
+static FALL_GUARD: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
 /// The player's health object while [`INVULNERABLE`], else 0.
 static PLAYER_HEALTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Where the title's health update goes on after [`health_hook`] (0: not hooked), and its refill of one part.
@@ -2222,6 +2225,8 @@ impl Game {
                 if HEALTH_UPDATE.load(Relaxed) == 0 {
                     return Err("not found in this game build".into());
                 }
+                // Asked for while a teleport's fall is guarded: what is asked stands when the guard ends.
+                *FALL_GUARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 INVULNERABLE.store(on, Relaxed);
                 LOGGED.store(0, Relaxed);
                 // SAFETY: forwarded from this function's contract.
@@ -2320,7 +2325,14 @@ impl Game {
             }
             Action::TeleportMap => {
                 self.ped().ok_or("no player yet")?;
-                crate::trainer_addons::travel_to_map(self.base, self.at(Site::PlayerVehicle))
+                let said = crate::trainer_addons::travel_to_map(self.base, self.at(Site::PlayerVehicle))?;
+                if HEALTH_UPDATE.load(Relaxed) != 0 {
+                    let until = std::time::Instant::now() + crate::trainer_addons::TRAVEL_GUARD;
+                    let mut guard = FALL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+                    let before = guard.map_or_else(|| INVULNERABLE.swap(true, Relaxed), |(_, before)| before);
+                    *guard = Some((until, before));
+                }
+                Ok(said)
             }
             // SAFETY: forwarded from this function's contract.
             Action::Brawl => unsafe { self.brawl() },
@@ -2656,6 +2668,15 @@ impl Game {
         }
         drop(warp);
         crate::trainer_addons::travel(self.ped().map(|ped| ped + ENTITY_POSITION_AT), self.base + PLAYER_WORLD_AT);
+        {
+            let mut guard = FALL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((until, before)) = *guard
+                && std::time::Instant::now() >= until
+            {
+                INVULNERABLE.store(before, Relaxed);
+                *guard = None;
+            }
+        }
         crate::trainer_addons::player_gravity(self.ped(), self.gravity_signed());
         crate::trainer_addons::drive(self.at(Site::PlayerVehicle));
         // SAFETY: forwarded from this function's contract.

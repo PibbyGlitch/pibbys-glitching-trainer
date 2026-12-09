@@ -16,9 +16,11 @@
 //!
 //! Teleport to the map (found 2026-12-09 on 1.0.2.1, by watching the map's manager while the map's cursor
 //! moved): the manager (the pointer at image + 0x74fc260, which larp's own map mouse uses) keeps the place in
-//! the world the map's cursor is over at +0x430, three floats, the height being the ground's there. It follows
-//! the cursor while the map is open and keeps the last place once it is closed; placing a marker puts the
-//! cursor on it. Where the marker itself is kept was not found (its place is nowhere in memory as two floats).
+//! the world the map's cursor is over at +0x430, three floats. It follows the cursor while the map is open and
+//! keeps the last place once it is closed; placing a marker puts the cursor on it. Where the marker itself is
+//! kept was not found. The height there is not the ground's (it read 1.76, 0.5 or -0.39 all over the map, and
+//! a teleport to it put the player under the ground, 2026-12-09), so the player arrives well above the place
+//! and falls to it, kept from harm meanwhile ([`TRAVEL_GUARD`]).
 //! An entity's position is measured from an origin that moves with the player in whole metres, so the place is
 //! brought into that frame each frame it is written: the origin is the player's place in the world's frame
 //! (a copy the game keeps) less its position.
@@ -116,9 +118,11 @@ pub fn player_gravity(ped: Option<usize>, gravity: Option<f32>) {
 /// The map's manager, and where it keeps the place in the world its cursor was last over.
 const MAP_MANAGER: usize = 0x74f_c260;
 const MAP_POINTED_AT: usize = 0x430;
-/// Frames the player is held at the place travelled to, and how far above the ground (m).
+/// Frames the player is held over the place travelled to, and how far above the map's height (m).
 const TRAVEL_FRAMES: u32 = 90;
-const TRAVEL_ABOVE: f32 = 1.0;
+const TRAVEL_ABOVE: f32 = 80.0;
+/// How long the player is kept from harm after a teleport to the map: the hold and the fall.
+pub const TRAVEL_GUARD: std::time::Duration = std::time::Duration::from_secs(15);
 /// How near (m) the game's copy of the player's place is to the place travelled to once it has taken it.
 const TRAVEL_TAKEN: f32 = 3.0;
 
@@ -139,7 +143,7 @@ pub fn travel_to_map(base: usize, player_vehicle: Option<usize>) -> Result<Strin
     }
     let to = [at[0], at[1], at[2] + TRAVEL_ABOVE];
     *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, None, TRAVEL_FRAMES));
-    Ok(format!("teleporting to the map's cursor ({:.0}, {:.0}, {:.0})", at[0], at[1], at[2]))
+    Ok(format!("teleporting above the map's cursor ({:.0}, {:.0}); you fall in unharmed", at[0], at[1]))
 }
 
 /// Each frame, on the game's thread: the player's position written while a place is travelled to.
