@@ -43,7 +43,7 @@ function Unchanged {
 function Hide {
     $exclude = "$Larp\.git\info\exclude"
     $have = if (Test-Path $exclude) { Get-Content $exclude } else { @() }
-    $want = @(('/' + (Split-Path $PSScriptRoot -Leaf) + '/'), '/game-dir.txt') + (Ours | ForEach-Object { '/' + ($_ -replace '\\', '/') })
+    $want = @(('/' + (Split-Path $PSScriptRoot -Leaf) + '/'), '/game-dir.txt', '/D3D12/', '/dlss/') + (Ours | ForEach-Object { '/' + ($_ -replace '\\', '/') })
     $missing = $want | Where-Object { $have -notcontains $_ }
     if ($missing) { Add-Content $exclude $missing }
 }
