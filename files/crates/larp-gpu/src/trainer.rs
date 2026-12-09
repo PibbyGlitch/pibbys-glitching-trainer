@@ -30,6 +30,8 @@ pub enum Ask {
     NeverWanted(bool),
     Invulnerable(bool),
     InfiniteAmmo(bool),
+    /// The locked cars near the player unlocked while on.
+    KeyCloner(bool),
     Vehicle(u32),
     /// A vehicle model by its place in the game's list.
     Model(u32),
@@ -141,6 +143,7 @@ enum Flag {
     NeverWanted,
     Invulnerable,
     InfiniteAmmo,
+    KeyCloner,
     VehicleInvulnerable,
     ClockPaused,
     /// The player's bullets explode where they land, as the explosion slider's type.
@@ -410,6 +413,7 @@ const PAGES: &[(&str, &[Line])] = &[
             Line::Page("Cheat vehicles", CHEAT_VEHICLES),
             Line::Do("Repair vehicle", Ask::RepairVehicle),
             Line::Toggle("Indestructible vehicle", Flag::VehicleInvulnerable),
+            Line::Toggle("Key cloner: unlock nearby", Flag::KeyCloner),
             Line::Slider("Driving boost (WIP)", Slider::DriveBoost),
             Line::Show("Last spawned", Readout::LastVehicle),
         ],
@@ -856,6 +860,7 @@ struct Trainer {
     back: Vec<(usize, usize)>,
     never_wanted: bool,
     infinite_ammo: bool,
+    key_cloner: bool,
     invulnerable: bool,
     vehicle_invulnerable: bool,
     clock_paused: bool,
@@ -898,6 +903,7 @@ impl Trainer {
             back: Vec::new(),
             never_wanted: false,
             infinite_ammo: false,
+            key_cloner: false,
             invulnerable: false,
             vehicle_invulnerable: false,
             clock_paused: false,
@@ -939,6 +945,7 @@ impl Trainer {
             Flag::NeverWanted => self.never_wanted,
             Flag::Invulnerable => self.invulnerable,
             Flag::InfiniteAmmo => self.infinite_ammo,
+            Flag::KeyCloner => self.key_cloner,
             Flag::VehicleInvulnerable => self.vehicle_invulnerable,
             Flag::ClockPaused => self.clock_paused,
             Flag::ExplosiveRounds => self.explosive_rounds,
@@ -959,6 +966,10 @@ impl Trainer {
             Flag::InfiniteAmmo => {
                 self.infinite_ammo = !self.infinite_ammo;
                 Self::ask(Ask::InfiniteAmmo(self.infinite_ammo));
+            }
+            Flag::KeyCloner => {
+                self.key_cloner = !self.key_cloner;
+                Self::ask(Ask::KeyCloner(self.key_cloner));
             }
             Flag::VehicleInvulnerable => {
                 self.vehicle_invulnerable = !self.vehicle_invulnerable;

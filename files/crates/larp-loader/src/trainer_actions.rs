@@ -430,6 +430,8 @@ pub enum Action {
     Invulnerable(bool),
     /// Shots taken from neither the clip nor the ammo left while on, for every ped.
     InfiniteAmmo(bool),
+    /// The locked cars near the player unlocked while on, as the game's key cloner opens one.
+    KeyCloner(bool),
     /// One of the title's nine vehicle cheats (0 to 8), in front of the player.
     Vehicle(u32),
     /// The vehicle model at this place in the game's list of them ([`Info::vehicles`] long), in front of the player.
@@ -1073,6 +1075,12 @@ static GRAVITY_KEPT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32
 #[repr(C, align(16))]
 struct Vector([f32; 4]);
 
+/// The game's setter of a vehicle's lock (`(lock component, state, 0, 0)`), as its key cloner calls it with 1
+/// on a car it opened; see `trainer_addons`.
+const LOCK_SET: (usize, [u8; 19]) = (
+    0xfc_5030,
+    [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28, 0x83, 0xfa, 0x14],
+);
 /// The game's repair of a vehicle (`(vehicle)`: its damage component, then the rest), the lookup of a vehicle's
 /// component 0x12 (`(id) -> component or null`) and the reset of one of that component's parts, as its heal cheat
 /// (0x30119e0) calls them on the player's vehicle, found 2026-12-08.
@@ -1696,7 +1704,7 @@ impl Game {
             HEALTH_FULL, HEALTH_DELTA, WANTED_POINTS_SET, WANTED_POINTS_MOST, WANTED_LEVEL_OF, WANTED_THRESHOLD,
             EVENT_NEW, THREAT_EVENT, POST_EVENT, MESSAGE_NEW, PED_POOL_REF, COMBAT_GET, VEHICLE_SPAWN, MODEL_INFO,
             TEXT_LOOKUP, DEFINITIONS, DEFINITION_OF, GIVE_WEAPON, GRAVITY_SET, VEHICLE_REPAIR, VEHICLE_PARTS_OF,
-            VEHICLE_PART_RESET, ADD_EXPLOSION,
+            VEHICLE_PART_RESET, ADD_EXPLOSION, LOCK_SET,
         )
     }
 
@@ -2383,6 +2391,10 @@ impl Game {
                 Ok(format!("gravity {strength:.1} m/s2"))
             }
             Action::DriveBoost(level) => Ok(crate::trainer_addons::set_drive_boost(level)),
+            Action::KeyCloner(on) => {
+                self.function(LOCK_SET).ok_or("not found in this game build")?;
+                Ok(crate::trainer_addons::set_key_cloner(on))
+            }
             Action::GravityOnPlayer(on) => Ok(crate::trainer_addons::set_gravity_on_player(on)),
             Action::Clothes(what, index) => {
                 let near: Vec<usize> = self
@@ -2716,6 +2728,8 @@ impl Game {
             }
         }
         crate::trainer_addons::player_gravity(self.ped(), self.gravity_signed());
+        // SAFETY: forwarded from this function's contract; the setter is checked by its first bytes.
+        unsafe { crate::trainer_addons::key_cloner(self.base, self.ped().map(|ped| ped + ENTITY_POSITION_AT), self.function(LOCK_SET)) };
         crate::trainer_addons::drive(self.at(Site::PlayerVehicle));
         // SAFETY: forwarded from this function's contract.
         unsafe { crate::trainer_addons::clothes::tick(self.base) };

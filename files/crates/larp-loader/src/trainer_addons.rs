@@ -25,6 +25,18 @@
 //! brought into that frame each frame it is written: the origin is the player's place in the world's frame
 //! (a copy the game keeps) less its position.
 //!
+//! Key cloner (found 2026-12-09 on 1.0.2.1, from the routine the game runs when its own key cloner has
+//! opened a car, at image + 0x36f60c0, the one place the hash of `keycloner` is in its code): it sets the
+//! car's lock to 1 with `(lock component, 1, 0, 0)` at image + 0xfc5030. The lock is at 0xf4c of a
+//! component of the vehicle; read live, traffic had 1 there and the parked cars beside the player 7, one 20.
+//! Entities are kept by type (a vehicle is type 2) in pools at image + 0xabbe7c0, a pointer each: storage,
+//! record size at 8, slots at 0xc, and at 0x28 a `u32` a slot whose low 17 bits are all set while it is in
+//! use. A type's components are described 0x238 bytes a type at image + 0xabbf3b0: how many kinds a record
+//! has at 0x14, the lock's kind at 0x77, each record's places (`u16`, 0xffff for none) at 0x20, and the
+//! kinds' stores (first, size) at 0x30. A component points back at its entity at 8 (low four bits are flags).
+//! What unlocks the game's own cloner (a mission gives it as an app of the phone) was not found, so the
+//! trainer does its work instead: the cars near the player are unlocked as a clone that went well does.
+//!
 //! Clothing (found 2026-12-08 on 1.0.2.1, from the game's own routine that changes a ped's clothes, at
 //! image + 0x1ad8510): see [`clothes`].
 
@@ -166,9 +178,101 @@ pub fn travel(position: Option<usize>, world: usize) {
     *travel = (left > 1).then_some((to, Some(origin), left - 1));
 }
 
+/// The entity pools by type, a type's components, and where a vehicle's lock is among them.
+const ENTITY_POOLS: usize = 0xabb_e7c0;
+const ENTITY_KINDS: usize = 0xabb_f3b0;
+const ENTITY_KINDS_SIZE: usize = 0x238;
+const VEHICLE_TYPE: usize = 2;
+const LOCK_KIND_AT: usize = 0x77;
+const LOCK_AT: usize = 0xf4c;
+const UNLOCKED: u32 = 1;
+/// The most lock states the game's own setter takes.
+const LOCK_STATES: u32 = 0x14;
+/// How near the player a car is unlocked (m), and how many frames between looks.
+const CLONER_REACH: f32 = 20.0;
+const CLONER_EVERY: u32 = 30;
+/// An entity's position, as `trainer_actions` has it.
+const POSITION_AT: usize = 0x70;
+
+#[cfg(windows)]
+static KEY_CLONER: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static CLONER_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(windows)]
+static CLONER_SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The key cloner turned on or off; what the menu says.
+#[cfg(windows)]
+pub fn set_key_cloner(on: bool) -> String {
+    KEY_CLONER.store(on, Relaxed);
+    CLONER_SAID.store(0, Relaxed);
+    if on { "key cloner on: locked cars near you are unlocked" } else { "key cloner off" }.into()
+}
+
+/// Each frame, on the game's thread: while the key cloner is on, the locked cars near the player unlocked by
+/// the game's own setter (`set`), as its key cloner does. `position` is where the player's position is kept.
+///
+/// # Safety
+/// On the title's thread; `set` is the game's setter of a lock, checked by its first bytes.
+#[cfg(windows)]
+pub unsafe fn key_cloner(base: usize, position: Option<usize>, set: Option<usize>) {
+    if !KEY_CLONER.load(Relaxed) || CLONER_FRAME.fetch_add(1, Relaxed) % CLONER_EVERY != 0 {
+        return;
+    }
+    let (Some(me), Some(set)) = (position.and_then(read_vec), set) else { return };
+    // SAFETY: the game's own function, checked by its first bytes.
+    let set: unsafe extern "win64" fn(usize, u32, u32, u32) = unsafe { std::mem::transmute(set) };
+    let Some(pool) = read_u64(base + ENTITY_POOLS + VEHICLE_TYPE * 8).filter(|p| *p > 0x10000) else { return };
+    let kinds = base + ENTITY_KINDS + VEHICLE_TYPE * ENTITY_KINDS_SIZE;
+    let mut kind = [0u8; 1];
+    let (Some(storage), Some(size), Some(count), Some(used), Some(each), Some(places), Some(stores)) = (
+        read_u64(pool),
+        read_u32(pool + 8),
+        read_u32(pool + 0xc),
+        read_u64(pool + 0x28),
+        read_u32(kinds + 0x14),
+        read_u64(kinds + 0x20),
+        read_u64(kinds + 0x30),
+    ) else {
+        return;
+    };
+    if !read(kinds + LOCK_KIND_AT, &mut kind) || kind[0] == 0xff || count > 4096 || each > 256 {
+        return;
+    }
+    let (size, count, each, kind) = (size as usize, count as usize, each as usize, kind[0] as usize);
+    let (Some(first), Some(wide)) = (read_u64(stores + kind * 16), read_u64(stores + kind * 16 + 8)) else { return };
+    let mut slots = vec![0u8; count * 4];
+    if !read(used, &mut slots) {
+        return;
+    }
+    for i in 0..count {
+        let slot = u32::from_le_bytes([slots[i * 4], slots[i * 4 + 1], slots[i * 4 + 2], slots[i * 4 + 3]]);
+        if slot & 0x1_ffff != 0x1_ffff {
+            continue;
+        }
+        let entity = storage + i * size;
+        let near = read_vec(entity + POSITION_AT).is_some_and(|at| (0..3).map(|c| (at[c] - me[c]).powi(2)).sum::<f32>() <= CLONER_REACH * CLONER_REACH);
+        let mut place = [0u8; 2];
+        if !near || !read(places + 2 * (i * each + kind), &mut place) || place == [0xff, 0xff] {
+            continue;
+        }
+        let lock = first + u16::from_le_bytes(place) as usize * wide;
+        if read_u64(lock + 8).map(|e| e & !0xf) != Some(entity) {
+            continue;
+        }
+        let Some(state) = read_u32(lock + LOCK_AT).filter(|s| *s != UNLOCKED && *s <= LOCK_STATES) else { continue };
+        // SAFETY: as the game's key cloner calls it on a car it opened.
+        unsafe { set(lock, UNLOCKED, 0, 0) };
+        if CLONER_SAID.fetch_add(1, Relaxed) < 40 {
+            crate::trainer_actions::jot(format_args!("key cloner: vehicle {i} unlocked, its lock was {state}"));
+        }
+    }
+}
+
 /// Everything the addons keep up turned off.
 #[cfg(windows)]
 pub fn stop() {
+    KEY_CLONER.store(false, Relaxed);
     DRIVE_BOOST.store(0, Relaxed);
     GRAVITY_ON_PLAYER.store(true, Relaxed);
     *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -178,6 +282,7 @@ pub fn stop() {
 #[cfg(windows)]
 pub fn busy() -> bool {
     DRIVE_BOOST.load(Relaxed) > 0
+        || KEY_CLONER.load(Relaxed)
         || !GRAVITY_ON_PLAYER.load(Relaxed)
         || clothes::waiting()
         || TRAVEL.try_lock().is_ok_and(|t| t.is_some())
