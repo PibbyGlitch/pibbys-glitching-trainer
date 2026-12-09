@@ -1,0 +1,389 @@
+diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
+index 485c3a0a..c133b2aa 100644
+--- a/apps/larp/src/run.rs
++++ b/apps/larp/src/run.rs
+@@ -273,6 +273,22 @@ pub fn run(
+     // Keyboard driving and the vehicle camera auto-center switch (both opt-in).
+     // SAFETY: the mapped title image; no title thread runs yet.
+     unsafe { larp_hle::vehicle::install(&hash, image.base()) };
++    // The trainer (LARP_TRAINER_MENU=1).
++    if larp_loader::trainer_actions::wanted() {
++        // SAFETY: the mapped title image; no title thread runs yet.
++        match unsafe { larp_loader::trainer_actions::start(image.base(), image.info()) } {
++            Ok(said) => {
++                println!("trainer: {said}; F4 opens it");
++                larp_hle::trainer::provide(larp_hle::trainer::Actions {
++                    ask: trainer_ask,
++                    last: larp_loader::trainer_actions::last,
++                    status: trainer_status,
++                });
++                larp_hle::trainer::start();
++            }
++            Err(why) => println!("trainer: off: {why}"),
++        }
++    }
+     let late = LateDlls {
+         host: resolver.host.clone(),
+         title_dir: title_dir.to_owned(),
+@@ -1050,3 +1066,58 @@ mod quiet_title_watchdog_tests {
+         assert!(finished.load(Ordering::Acquire));
+     }
+ }
++
++/// The trainer: what it asks, handed to the game's thread.
++fn trainer_ask(ask: larp_hle::trainer::Ask) {
++    use larp_hle::trainer::Ask as A;
++    use larp_loader::trainer_actions::{Action, ask as queue};
++    queue(match ask {
++        A::Heal => Action::Heal,
++        A::ClearWanted => Action::ClearWanted,
++        A::SetWanted(level) => Action::SetWanted(level),
++        A::NeverWanted(on) => Action::NeverWanted(on),
++        A::Invulnerable(on) => Action::Invulnerable(on),
++        A::InfiniteAmmo(on) => Action::InfiniteAmmo(on),
++        A::Vehicle(n) => Action::Vehicle(n),
++        A::Model(n) => Action::Model(n),
++        A::RandomVehicle => Action::RandomVehicle,
++        A::VehicleInvulnerable(on) => Action::VehicleInvulnerable(on),
++        A::RepairVehicle => Action::RepairVehicle,
++        A::SetTime(hour, minute) => Action::SetTime(hour, minute),
++        A::ClockPaused(on) => Action::ClockPaused(on),
++        A::Weather(i) => Action::Weather(i),
++        A::WeatherFreeze => Action::WeatherFreeze,
++        A::WeatherFree => Action::WeatherFree,
++        A::SavePosition => Action::SavePosition,
++        A::TeleportSaved => Action::TeleportSaved,
++        A::TeleportForward(m) => Action::TeleportForward(m),
++        A::Brawl => Action::Brawl,
++        A::Weapon(n) => Action::Weapon(n),
++        A::AllWeapons => Action::AllWeapons,
++        A::Report => Action::Report,
++        A::Gravity(n) => Action::Gravity(n),
++        A::ExplosiveRounds(kind) => Action::ExplosiveRounds(kind),
++        A::AddCash(dollars) => Action::AddCash(dollars),
++        A::SwapGun(n) => Action::SwapGun(n),
++        A::PurchaseAs(n) => Action::PurchaseAs(n),
++        A::GiveGun(n) => Action::GiveGun(n),
++        A::DriveBoost(level) => Action::DriveBoost(level),
++    });
++}
++
++/// The trainer: what the game shows it, as last read on the game's thread.
++fn trainer_status() -> larp_hle::trainer::Status {
++    let i = larp_loader::trainer_actions::info();
++    larp_hle::trainer::Status {
++        position: i.position,
++        clock: i.clock,
++        weather: i.weather,
++        wanted: i.wanted,
++        vehicles: i.vehicles,
++        last_vehicle: i.last_vehicle,
++        weathers: i.weathers,
++        weapons: i.weapons,
++        guns: i.guns,
++        details: i.details,
++    }
++}
+diff --git a/crates/larp-gpu/Cargo.toml b/crates/larp-gpu/Cargo.toml
+index a5fa043f..e9ddf1a2 100644
+--- a/crates/larp-gpu/Cargo.toml
++++ b/crates/larp-gpu/Cargo.toml
+@@ -17,7 +17,7 @@ anyhow.workspace = true
+ larp-formats.workspace = true
+ larp-pipeline.workspace = true
+ larp-shader.workspace = true
+-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
++windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+ windows = { workspace = true, features = [
+     "Win32_Devices_Display",
+     "Win32_Graphics_Direct3D",
+diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
+index 3ddd490a..c665bdce 100644
+--- a/crates/larp-gpu/src/lib.rs
++++ b/crates/larp-gpu/src/lib.rs
+@@ -93,6 +93,7 @@ pub mod list;
+ #[cfg(feature = "diagnostics")]
+ mod loopreport;
+ pub mod object;
++pub mod trainer;
+ pub mod overlay;
+ mod output_mode;
+ pub mod pipeline;
+diff --git a/crates/larp-gpu/src/overlay.rs b/crates/larp-gpu/src/overlay.rs
+index 98a15af7..15a85735 100644
+--- a/crates/larp-gpu/src/overlay.rs
++++ b/crates/larp-gpu/src/overlay.rs
+@@ -144,15 +144,17 @@ impl Panel {
+ 
+ /// A place a panel is drawn at, each with a panel of its own: the middle
+ /// of the output (the menu's, [`show`]), its top left corner
+-/// ([`show_in_corner`]) and the middle of its top ([`show_at_top`]).
++/// ([`show_in_corner`]), the middle of its top ([`show_at_top`]) and its
++/// upper left, a margin in from either edge (the trainer's, [`show_painted_at_left`]).
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ enum Place {
+     Middle = 0,
+     Corner = 1,
+     Top = 2,
++    Left = 3,
+ }
+ 
+-const PLACES: [Place; 3] = [Place::Middle, Place::Corner, Place::Top];
++const PLACES: [Place; 4] = [Place::Middle, Place::Corner, Place::Top, Place::Left];
+ 
+ /// A place's panel: whether it shows, and the panel with its number (one
+ /// more at each show, over all places).
+@@ -173,7 +175,7 @@ enum Content {
+     Painted(Painter),
+ }
+ 
+-static SLOTS: [Slot; 3] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 3];
++static SLOTS: [Slot; 4] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 4];
+ /// Whether any panel shows: the one thing the present reads while none does.
+ static SHOWN: AtomicBool = AtomicBool::new(false);
+ /// Held while a place's flag and [`SHOWN`] change together, so that one
+@@ -217,6 +219,23 @@ pub fn hide() {
+     take_away(Place::Middle);
+ }
+ 
++/// Shows at the upper left, from the next present on, the picture `painter`
++/// paints for the output (called again on each show and output change).
++pub fn show_painted_at_left(painter: Painter) {
++    put_content(Place::Left, Content::Painted(painter));
++}
++
++/// Shows nothing at the upper left from the next present on.
++pub fn hide_left() {
++    take_away(Place::Left);
++}
++
++/// How far in from the left and top edges the upper left's panel sits: 32
++/// pixels at a 1080-line output.
++fn left_margin(height: u32) -> u32 {
++    (32 * height).div_ceil(1080)
++}
++
+ /// Shows in the corner, from the next present on, the picture `painter` paints.
+ pub(crate) fn show_painted_in_corner(painter: Painter) {
+     put_content(Place::Corner, Content::Painted(painter));
+@@ -912,7 +931,7 @@ mod copy {
+     use windows::Win32::Graphics::Direct3D12::*;
+     use windows::Win32::Graphics::Dxgi::Common::*;
+ 
+-    use super::{Look, PLACES, Panel, Place, SLOTS, Texel, encode, picture, raster, scale, size, squeeze, squeeze_of};
++    use super::{Look, PLACES, Panel, Place, SLOTS, Texel, encode, left_margin, picture, raster, scale, size, squeeze, squeeze_of};
+ 
+     /// A place's drawn panel: an upload buffer laid out as a texture of the
+     /// back buffer's format, for one output, and the number of the panel in
+@@ -945,7 +964,7 @@ mod copy {
+         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)
+     }
+ 
+-    static DRAWN: [Mutex<Option<Drawn>>; 3] = [const { Mutex::new(None) }; 3];
++    static DRAWN: [Mutex<Option<Drawn>>; 4] = [const { Mutex::new(None) }; 4];
+ 
+     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
+         Some(match format {
+@@ -1001,7 +1020,7 @@ mod copy {
+         let (fx, fy) = (sq.0 as f32 / 4096.0, sq.1 as f32 / 4096.0);
+         let draw = |panel: &Panel| {
+             let (picture, inset) = match place {
+-                Place::Middle => {
++                Place::Middle | Place::Left => {
+                     let s = scale(panel, width, height);
+                     (s > 0).then_some(())?;
+                     (raster(panel, Look::menu(s)), 0)
+@@ -1071,6 +1090,7 @@ mod copy {
+             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
+             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
+             Place::Top => ((width - f.Width) / 2, inset),
++            Place::Left => (left_margin(height).min(width - f.Width), left_margin(height).min(height - f.Height)),
+         };
+         let from = D3D12_TEXTURE_COPY_LOCATION {
+             // SAFETY: a borrowed pointer the location never releases.
+@@ -1091,7 +1111,7 @@ mod copy {
+         Some(buffer.clone())
+     }
+ 
+-    /// The painted picture in `d`, blended over the middle of the output.
++    /// The painted picture in `d`, blended over the output at its place.
+     fn blended(
+         host: &crate::host::Host,
+         list: &ID3D12GraphicsCommandList,
+@@ -1109,6 +1129,7 @@ mod copy {
+         }
+         let at = match place {
+             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
++            Place::Left => (left_margin(height).min(width - f.Width), left_margin(height).min(height - f.Height)),
+             _ => ((width - f.Width) / 2, (height - f.Height) / 2),
+         };
+         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
+diff --git a/crates/larp-hle/src/lib.rs b/crates/larp-hle/src/lib.rs
+index 205d9c70..77f98851 100644
+--- a/crates/larp-hle/src/lib.rs
++++ b/crates/larp-hle/src/lib.rs
+@@ -44,6 +44,7 @@ pub mod vehicle;
+ pub use host::HostPolicy;
+ pub use registry::{HleExport, HleModule, registry};
+ pub use larp_gpu::bvh;
++pub use larp_gpu::trainer;
+ pub use larp_gpu::cardmem;
+ pub use larp_gpu::cardzones;
+ pub use larp_gpu::dlss;
+diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
+index 1d222b25..91cc6411 100644
+--- a/crates/larp-hle/src/modules/gameinput.rs
++++ b/crates/larp-hle/src/modules/gameinput.rs
+@@ -951,7 +951,7 @@ impl Hub {
+         let keys = perf_key(keys);
+         // Neutralise mapped mouse buttons as well as host keys/pads while
+         // the settings overlay or pipeline prewarm owns input.
+-        let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
++        let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input() || larp_gpu::trainer::open();
+         let events = self.state().poll(&self.devices, pads, keys, blocked);
+         stats::polled();
+         self.deliver(events);
+diff --git a/crates/larp-hle/src/settings/menu.rs b/crates/larp-hle/src/settings/menu.rs
+index 14b7db33..18c4e6ff 100644
+--- a/crates/larp-hle/src/settings/menu.rs
++++ b/crates/larp-hle/src/settings/menu.rs
+@@ -294,7 +294,7 @@ pub(super) fn pick(index: usize) -> Pick {
+ 
+ /// Whether the menu is shown (the map's mouse stays out of the way while it is).
+ pub fn is_open() -> bool {
+-    super::menu_open()
++    super::menu_open() || larp_gpu::trainer::open()
+ }
+ 
+ fn nearest_sens_idx(sens: f32) -> usize {
+diff --git a/crates/larp-loader/Cargo.toml b/crates/larp-loader/Cargo.toml
+index 72cef6a2..a6fb0d9a 100644
+--- a/crates/larp-loader/Cargo.toml
++++ b/crates/larp-loader/Cargo.toml
+@@ -26,6 +26,9 @@ windows-sys = { workspace = true, features = [
+     "Win32_System_Memory",
+     "Win32_System_Performance",
+     "Win32_System_Threading",
++    "Win32_UI_Input_KeyboardAndMouse",
++    "Win32_UI_Input_XboxController",
++    "Win32_UI_WindowsAndMessaging",
+ ] }
+ 
+ [features]
+diff --git a/crates/larp-loader/src/callhook.rs b/crates/larp-loader/src/callhook.rs
+index 35532562..6c3ef965 100644
+--- a/crates/larp-loader/src/callhook.rs
++++ b/crates/larp-loader/src/callhook.rs
+@@ -60,7 +60,18 @@ pub fn is_call_to(code: &[u8], site: usize, target: usize) -> bool {
+ /// The thunk: saves, calls `before`, restores, runs `replaced`, jumps to
+ /// `resume`. Position independent.
+ fn before_thunk(before: usize, replaced: &[u8], resume: usize) -> Vec<u8> {
+-    let mut c = vec![0x9C, 0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53];
++    thunk_with(before, replaced, resume, false)
++}
++
++/// [`before_thunk`], with `pad` for a site whose `rsp` is 16-byte aligned (inside a function, before a call)
++/// rather than 8 off it (a function's entry): 8 bytes more below it keep the routine's stack aligned, and
++/// come off again before `replaced`. (LARP addition, 2026-12-08: the script command trace's site.)
++fn thunk_with(before: usize, replaced: &[u8], resume: usize, pad: bool) -> Vec<u8> {
++    let mut c = Vec::new();
++    if pad {
++        c.extend([0x48, 0x8D, 0x64, 0x24, 0xF8]); // lea rsp, [rsp-8]: flags untouched
++    }
++    c.extend([0x9C, 0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53]);
+     c.extend([0x48, 0x81, 0xEC, 0x88, 0, 0, 0]); // sub rsp, 0x88
+     for x in 0..6u8 {
+         c.extend([0xF3, 0x0F, 0x7F, 0x44 | x << 3, 0x24, 0x20 + 0x10 * x]); // movdqu [rsp+..], xmmN
+@@ -74,6 +85,9 @@ fn before_thunk(before: usize, replaced: &[u8], resume: usize) -> Vec<u8> {
+     }
+     c.extend([0x48, 0x81, 0xC4, 0x88, 0, 0, 0]); // add rsp, 0x88
+     c.extend([0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0x58, 0x9D]);
++    if pad {
++        c.extend([0x48, 0x8D, 0x64, 0x24, 0x08]); // lea rsp, [rsp+8]: flags untouched
++    }
+     c.extend(replaced);
+     c.extend([0xFF, 0x25, 0, 0, 0, 0]); // jmp [rip]
+     c.extend((resume as u64).to_le_bytes());
+@@ -160,6 +174,29 @@ pub unsafe fn redirect_call(site: usize, target: usize, before: Before) -> Resul
+     unsafe { write_code(site, &call) }
+ }
+ 
++/// [`hook_entry`] for code inside a function where `rsp` is 16-byte aligned, as it is just before a call
++/// (an entry hook's thunk assumes the 8 off of a function's entry, and its routine would run misaligned: a
++/// `movaps` in it then faults). The routine's [`Regs::ret`] is the 8 bytes of padding: the hooked code's own
++/// `rsp` is 8 above it. (LARP addition, 2026-12-08.)
++///
++/// # Safety
++/// As [`hook_entry`]: `at` is mapped title code that no thread runs yet, `code` whole position-independent
++/// instructions, and no code jumps into the middle of them.
++pub unsafe fn hook_aligned(at: usize, code: &[u8], before: Before) -> Result<()> {
++    if code.len() < 5 {
++        bail!("{} bytes have no room for a jump", code.len());
++    }
++    let found = unsafe { std::slice::from_raw_parts(at as *const u8, code.len()) };
++    if found != code {
++        bail!("bytes at {at:#x} are {found:02x?}, expected {code:02x?}");
++    }
++    let thunk = place(at, &thunk_with(before as usize, code, at + code.len(), true))?;
++    let mut jump = vec![0xE9];
++    jump.extend(rel32(at + 5, thunk)?);
++    jump.resize(code.len(), 0x90);
++    unsafe { write_code(at, &jump) }
++}
++
+ /// Turns the function entry at `entry`, whose first bytes must be
+ /// `prologue` (whole instructions, position independent, at least 5
+ /// bytes), into a jump to a thunk that runs `before`, then the prologue,
+@@ -341,4 +378,39 @@ mod tests {
+         assert_eq!(back.iter().map(|b| b.0).collect::<Vec<_>>(), [42, 15]);
+         assert_eq!(back[0].1, seen[0].ret);
+     }
++
++    /// What [`aligned_probe`] saw: an aligned local's address mod 16, its `ret` slot's address mod 16, and
++    /// `rcx`, `rdx`.
++    static ALIGNED_SEEN: Mutex<Vec<(usize, usize, u64, u64)>> = Mutex::new(Vec::new());
++
++    unsafe extern "C" fn aligned_probe(regs: *mut Regs) {
++        #[repr(align(16))]
++        struct Aligned([u8; 16]);
++        let local = std::hint::black_box(Aligned([0; 16]));
++        let at = std::hint::black_box(&local) as *const Aligned as usize;
++        let ret_at = regs as usize + std::mem::offset_of!(Regs, ret);
++        // SAFETY: the thunk's registers, valid for this call.
++        let r = unsafe { *regs };
++        ALIGNED_SEEN.lock().unwrap().push((at % 16, ret_at % 16, r.rcx, r.rdx));
++    }
++
++    #[test]
++    fn a_hook_before_a_call_keeps_the_routine_s_stack_aligned() {
++        // sub rsp,0x28 (rsp now 16-byte aligned, as before a call) | lea rax,[rcx+rdx+0] (8 bytes, hooked) |
++        // add rsp,0x28; ret
++        let site_code = [0x48, 0x8D, 0x84, 0x11, 0, 0, 0, 0];
++        let mut code = vec![0x48, 0x83, 0xEC, 0x28];
++        code.extend(site_code);
++        code.extend([0x48, 0x83, 0xC4, 0x28, 0xC3]);
++        let entry = code_page(aligned_probe as *const () as usize, &code);
++        // SAFETY: our page, not running.
++        unsafe { hook_aligned(entry + 4, &site_code, aligned_probe) }.unwrap();
++        // SAFETY: our executable page with that two-argument Win64 routine.
++        let f: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(entry) };
++        ALIGNED_SEEN.lock().unwrap().clear();
++        assert_eq!(f(40, 2), 42);
++        assert_eq!(f(7, 8), 15);
++        // The routine's frame aligned; the padding 8 below the site's aligned rsp; the arguments intact.
++        assert_eq!(*ALIGNED_SEEN.lock().unwrap(), [(0, 8, 40, 2), (0, 8, 7, 8)]);
++    }
+ }
+diff --git a/crates/larp-loader/src/lib.rs b/crates/larp-loader/src/lib.rs
+index d4b44fbd..e0137080 100644
+--- a/crates/larp-loader/src/lib.rs
++++ b/crates/larp-loader/src/lib.rs
+@@ -25,6 +25,8 @@ mod console_insn;
+ mod crash;
+ mod detour;
+ mod hooks;
++pub mod trainer_actions;
++pub mod trainer_addons;
+ pub mod prepare;
+ pub mod ps5_rumble;
+ mod after;

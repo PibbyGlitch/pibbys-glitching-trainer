@@ -1,0 +1,88 @@
+# Pibbys Glitching Trainer: puts the trainer into a larp folder, updates larp, or copies trainer edits back here.
+#   -Do install   copy files\ into larp and add the hook lines (hooks.patch); safe to run again
+#   -Do update    take the trainer out, pull larp's newest release, put the trainer back
+#   -Do export    copy the trainer's files and hook lines from larp back into this folder
+#   -Larp <path>  the larp folder (default: the folder this one is in, Larp\trainer)
+# larp's git is told to ignore this folder and the trainer's files (.git\info\exclude, never committed).
+param([ValidateSet('install', 'update', 'export')][string]$Do = 'install', [string]$Larp = "$PSScriptRoot\..", [switch]$NoPause)
+
+$files = "$PSScriptRoot\files"
+$patch = "$PSScriptRoot\hooks.patch"
+
+function Finish($text, $code) {
+    Write-Host ''
+    Write-Host $text
+    if (-not $NoPause) { Read-Host 'Press Enter to close' | Out-Null }
+    exit $code
+}
+
+function Hooked {
+    Get-Content $patch | Where-Object { $_ -match '^diff --git a/(\S+) ' } | ForEach-Object { $Matches[1] }
+}
+
+function Changes($text) {
+    ($text -split "`n") | Where-Object { $_ -match '^[+-]' -and $_ -notmatch '^(\+\+\+|---) ' } | ForEach-Object { $_.TrimEnd("`r") }
+}
+
+function Ours {
+    Get-ChildItem $files -Recurse -File | ForEach-Object { $_.FullName.Substring($files.Length + 1) }
+}
+
+# Whether the trainer in larp is what this folder holds (so taking it out loses nothing).
+function Unchanged {
+    foreach ($rel in Ours) {
+        $there = Join-Path $Larp $rel
+        if ((Test-Path $there) -and (Get-FileHash $there).Hash -ne (Get-FileHash "$files\$rel").Hash) { return $false }
+    }
+    $now = Changes ((git -C $Larp diff --no-color -- (Hooked)) -join "`n")
+    $saved = Changes ([IO.File]::ReadAllText($patch))
+    return (($now -join "`n") -eq ($saved -join "`n")) -or $now.Count -eq 0
+}
+
+function Hide {
+    $exclude = "$Larp\.git\info\exclude"
+    $have = if (Test-Path $exclude) { Get-Content $exclude } else { @() }
+    $want = @('/' + (Split-Path $PSScriptRoot -Leaf) + '/') + (Ours | ForEach-Object { '/' + ($_ -replace '\\', '/') })
+    $missing = $want | Where-Object { $have -notcontains $_ }
+    if ($missing) { Add-Content $exclude $missing }
+}
+
+function Install {
+    Hide
+    git -C $Larp apply --reverse --check $patch 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        git -C $Larp apply --check $patch
+        if ($LASTEXITCODE -ne 0) { Finish 'larp changed where the trainer hooks in (see the lines above). Nothing was changed.' 1 }
+        git -C $Larp apply $patch
+        if ($LASTEXITCODE -ne 0) { Finish 'Adding the hook lines failed (see above).' 1 }
+    }
+    foreach ($rel in Ours) {
+        $to = Join-Path $Larp $rel
+        New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
+        Copy-Item "$files\$rel" $to -Force
+    }
+}
+
+if (-not (Test-Path "$Larp\crates\larp-loader")) { Finish "No larp folder at $Larp" 1 }
+$Larp = (Resolve-Path $Larp).Path
+
+switch ($Do) {
+    'install' {
+        Install
+        Finish "Trainer installed in $Larp. Run Build.cmd there, then Play-Test.cmd." 0
+    }
+    'update' {
+        if (-not (Unchanged)) { Finish 'The trainer in larp has edits not saved here. Run Export.cmd first. Nothing was changed.' 1 }
+        git -C $Larp checkout -- (Hooked)
+        foreach ($rel in Ours) { Remove-Item (Join-Path $Larp $rel) -ErrorAction SilentlyContinue }
+        git -C $Larp pull --ff-only
+        if ($LASTEXITCODE -ne 0) { Finish 'larp could not update (see above). The trainer is out; run Install.cmd to put it back.' 1 }
+        Install
+        Finish "larp updated to $(git -C $Larp log --oneline -1) and the trainer put back. Run Build.cmd in $Larp." 0
+    }
+    'export' {
+        foreach ($rel in Ours) { Copy-Item (Join-Path $Larp $rel) "$files\$rel" -Force }
+        git -C $Larp diff --no-color "--output=$patch" -- (Hooked)
+        Finish "Trainer files and hook lines copied from $Larp into $PSScriptRoot." 0
+    }
+}
