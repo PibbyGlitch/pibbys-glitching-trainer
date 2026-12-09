@@ -221,7 +221,7 @@ if ($isDemo) {
     $launcher = Join-Path $root 'trainer\steam-launcher.rs'
     if (Test-Path $launcher) {
         Push-Location $root
-        & rustc --edition 2024 -O -C strip=symbols -o (Join-Path $root 'Play-Test.exe') $launcher
+        & rustc --edition 2024 -O -C strip=symbols -C link-arg=/DEBUG:NONE -o (Join-Path $root 'Play-Test.exe') $launcher
         $built = $LASTEXITCODE -eq 0
         Pop-Location
         if ($built) { Say "  ${GREY}Play-Test.exe (for Steam) is beside Play-Test.cmd.$R0" }
