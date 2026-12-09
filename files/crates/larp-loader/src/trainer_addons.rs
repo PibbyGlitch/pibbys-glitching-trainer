@@ -21,9 +21,12 @@
 //! kept was not found. The height there is not the ground's (it read 1.76, 0.5 or -0.39 all over the map, and
 //! a teleport to it put the player under the ground, 2026-12-09), so the player arrives well above the place
 //! and falls to it, kept from harm meanwhile ([`TRAVEL_GUARD`]).
-//! An entity's position is measured from an origin that moves with the player in whole metres, so the place is
-//! brought into that frame each frame it is written: the origin is the player's place in the world's frame
-//! (a copy the game keeps) less its position.
+//! An entity's position is measured from an origin that moves with the player, 32 m at a time (seen at
+//! (-800, 192), (-1600, -1152), (-1632, -1152) and (-1216, -2400)), so the place is brought into that frame
+//! each frame it is written. The origin is first the player's place in the world's frame (a copy the game
+//! keeps) less its position; after that it is followed by what the game did to the position written last, for
+//! the copy is a frame late: read again while the origin moved, it sent the player on by the whole way once
+//! more each frame (the user, 2026-12-09: slung back and forth, and left above the airport).
 //!
 //! Key cloner (found 2026-12-09 on 1.0.2.1, from the routine the game runs when its own key cloner has
 //! opened a car, at image + 0x36f60c0, the one place the hash of `keycloner` is in its code): it sets the
@@ -140,12 +143,13 @@ const TRAVEL_FRAMES: u32 = 90;
 const TRAVEL_ABOVE: f32 = 80.0;
 /// How long the player is kept from harm after a teleport to the map: the hold and the fall.
 pub const TRAVEL_GUARD: std::time::Duration = std::time::Duration::from_secs(15);
-/// How near (m) the game's copy of the player's place is to the place travelled to once it has taken it.
-const TRAVEL_TAKEN: f32 = 3.0;
+/// The step (m) the origin of positions moves by.
+const ORIGIN_STEP: f32 = 32.0;
 
-/// A place in the world's frame the player is being put at: the place, the origin last used, frames left.
+/// A place in the world's frame the player is being put at: the place, the origin last used with the position
+/// written then, frames left.
 #[cfg(windows)]
-static TRAVEL: std::sync::Mutex<Option<([f32; 3], Option<[f32; 3]>, u32)>> = std::sync::Mutex::new(None);
+static TRAVEL: std::sync::Mutex<Option<([f32; 3], Option<([f32; 3], [f32; 3])>, u32)>> = std::sync::Mutex::new(None);
 
 /// The player sent to where the map's cursor was last; what the menu says.
 #[cfg(windows)]
@@ -168,19 +172,29 @@ pub fn travel_to_map(base: usize, player_vehicle: Option<usize>) -> Result<Strin
 #[cfg(windows)]
 pub fn travel(position: Option<usize>, world: usize) {
     let mut travel = TRAVEL.lock().unwrap_or_else(|e| e.into_inner());
-    let Some((to, origin, left)) = *travel else { return };
-    let (Some(position), Some(here), Some(local)) = (position, read_vec(world), position.and_then(read_vec)) else {
+    let Some((to, last, left)) = *travel else { return };
+    let (Some(position), Some(local)) = (position, position.and_then(read_vec)) else {
         *travel = None;
         return;
     };
-    // The origin as the game has it now, once its copy shows the last write was taken; until then the last one.
-    let taken = (here[0] - to[0]).abs() < TRAVEL_TAKEN && (here[1] - to[1]).abs() < TRAVEL_TAKEN;
-    let origin = match origin {
-        Some(origin) if !taken => origin,
-        _ => [0, 1, 2].map(|i| (here[i] - local[i]).round()),
+    let steps = |by: f32| (by / ORIGIN_STEP).round() * ORIGIN_STEP;
+    let origin = match last {
+        // The origin moved by as many steps as the position is short of what was written.
+        Some((origin, written)) => [0, 1, 2].map(|i| origin[i] + steps(written[i] - local[i])),
+        None => match read_vec(world) {
+            Some(here) => [0, 1, 2].map(|i| steps(here[i] - local[i])),
+            None => {
+                *travel = None;
+                return;
+            }
+        },
     };
-    write_vec(position, [0, 1, 2].map(|i| to[i] - origin[i]));
-    *travel = (left > 1).then_some((to, Some(origin), left - 1));
+    if last.is_none_or(|(before, _)| before != origin) {
+        crate::trainer_actions::jot(format_args!("map teleport: to {to:?}, origin {origin:?}, {left} frames left"));
+    }
+    let write = [0, 1, 2].map(|i| to[i] - origin[i]);
+    write_vec(position, write);
+    *travel = (left > 1).then_some((to, Some((origin, write)), left - 1));
 }
 
 /// The entity pools by type, a type's components, and where a vehicle's lock is among them.
