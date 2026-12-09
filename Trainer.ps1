@@ -43,7 +43,7 @@ function Unchanged {
 function Hide {
     $exclude = "$Larp\.git\info\exclude"
     $have = if (Test-Path $exclude) { Get-Content $exclude } else { @() }
-    $want = @(('/' + (Split-Path $PSScriptRoot -Leaf) + '/'), '/game-path.txt') + (Ours | ForEach-Object { '/' + ($_ -replace '\\', '/') })
+    $want = @(('/' + (Split-Path $PSScriptRoot -Leaf) + '/'), '/game-dir.txt') + (Ours | ForEach-Object { '/' + ($_ -replace '\\', '/') })
     $missing = $want | Where-Object { $have -notcontains $_ }
     if ($missing) { Add-Content $exclude $missing }
 }
@@ -54,12 +54,13 @@ function TakeOut {
     foreach ($rel in Ours) { Remove-Item (Join-Path $Larp $rel) -ErrorAction SilentlyContinue }
 }
 
-# The game's path, saved in larp's game-path.txt for Play-Test.cmd: the one saved before, else next to the larp
-# folder, else a *CYBERLEEK* folder on any drive (6 levels deep, Windows' own folders skipped), else asked for.
+# The game's folder, saved in larp's game-dir.txt for Play-Test.cmd (it becomes LARP_GAME_DIR): the one saved
+# before, else next to the larp folder, else a *CYBERLEEK* folder on any drive (6 levels deep, Windows' own
+# folders skipped), else asked for.
 function FindGame {
     $exe = 'game_scarlett_master.exe'
-    $saved = "$Larp\game-path.txt"
-    if ((Test-Path $saved) -and (Test-Path ((Get-Content $saved -TotalCount 1).Trim()))) { return }
+    $saved = "$Larp\game-dir.txt"
+    if ((Test-Path $saved) -and (Test-Path (Join-Path (Get-Content $saved -TotalCount 1).Trim() $exe))) { return }
     $found = Join-Path (Split-Path $Larp) $exe
     if (-not (Test-Path $found)) {
         $found = $null
@@ -74,9 +75,12 @@ function FindGame {
             if ($found) { break }
         }
     }
-    if (-not $found) { $found = (Read-Host "Game not found. Paste the full path of $exe").Trim().Trim('"') }
-    if (-not $found -or -not (Test-Path $found)) { Finish "No game at '$found'. Nothing was changed." 1 }
-    Set-Content $saved $found -Encoding Default
+    if (-not $found) {
+        $found = (Read-Host "Game not found. Paste the folder that holds $exe").Trim().Trim('"')
+        if ($found -and (Test-Path $found -PathType Container)) { $found = Join-Path $found $exe }
+    }
+    if (-not $found -or -not (Test-Path $found -PathType Leaf)) { Finish "No game at '$found'. Nothing was changed." 1 }
+    Set-Content $saved (Split-Path $found) -Encoding Default
     Write-Host "Game: $found"
 }
 

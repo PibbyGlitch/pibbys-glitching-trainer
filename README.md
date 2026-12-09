@@ -33,8 +33,9 @@ larp keeps saves, settings, caches and logs in its own folder,
    ```
 2. Install Rust from https://rustup.rs (larp picks its own version).
 3. Run `Larp\trainer\Install.cmd`. It finds the game: next to the `Larp`
-   folder, else a `*CYBERLEEK*` folder on any drive, else it asks for the path.
-   The path is kept in `Larp\game-path.txt`; delete that file to search again.
+   folder, else a `*CYBERLEEK*` folder on any drive, else it asks for the
+   folder. It is kept in `Larp\game-dir.txt` (Play-Test.cmd sets
+   `LARP_GAME_DIR` from it); delete that file to search again.
 4. Run `Larp\Build.cmd` (the first build takes about 10 minutes).
 5. Run `Larp\Play-Test.cmd`.
 
