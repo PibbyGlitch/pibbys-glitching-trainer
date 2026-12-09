@@ -38,6 +38,21 @@ Say ''
 Say "  $BOLD$name$R0$GREY  build$(if ($isDemo) { ' (demo, nothing is compiled)' })$R0"
 Say ''
 
+# Cargo comes with Rust. A window opened before Rust was installed does not have it on PATH yet.
+$cargo = 'cargo'
+if (-not $isDemo -and -not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    $cargo = Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'
+    if (-not (Test-Path $cargo)) {
+        Say "  ${RED}Rust is not installed.$R0 The build needs it."
+        Say ''
+        Say '  1. Install it from https://rustup.rs (run rustup-init.exe, press Enter for the defaults).'
+        Say '     If it asks for the Visual Studio C++ build tools, let it install them.'
+        Say '  2. Close this window and run Build.cmd again.'
+        Quit 1
+    }
+    $env:PATH = "$(Split-Path $cargo);$env:PATH"
+}
+
 # Only the larp.exe this build writes is locked; one running from elsewhere does not matter.
 if (-not $isDemo) {
     $running = @(Get-Process -Name larp -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ($_.Path -ieq $exe) })
@@ -60,7 +75,7 @@ function Start-Cargo {
     $env:CARGO_TERM_PROGRESS_WIDTH = '200'
     $script:errFile = [IO.Path]::GetTempFileName()
     $script:outFile = [IO.Path]::GetTempFileName()
-    $script:proc = Start-Process -FilePath 'cargo' -ArgumentList @('build', '--release', '--locked', '-p', 'larp') `
+    $script:proc = Start-Process -FilePath $cargo -ArgumentList @('build', '--release', '--locked', '-p', 'larp') `
         -WorkingDirectory $root -NoNewWindow -PassThru -RedirectStandardError $script:errFile -RedirectStandardOutput $script:outFile
     $null = $script:proc.Handle # so ExitCode is kept
     $stream = New-Object IO.FileStream($script:errFile, 'Open', 'Read', 'ReadWrite')
