@@ -175,8 +175,6 @@ enum Pick {
     Details,
     /// Something for the player to wear.
     Outfit,
-    /// Something for the peds nearby to wear.
-    OutfitNear,
 }
 
 /// An open list: what it lists, what was typed, and the item picked among those shown.
@@ -482,11 +480,6 @@ const PAGES: &[(&str, &[Line])] = &[
             Line::Pick("Wear a suit or outfit", Pick::Outfit),
             Line::Do("Strip", Ask::Clothes(0, 0)),
             Line::Do("Clothes back", Ask::Clothes(2, 0)),
-            Line::Do("Nearby peds: animal suits", Ask::Clothes(6, 0)),
-            Line::Pick("Nearby peds: wear", Pick::OutfitNear),
-            Line::Do("Nearby peds: strip", Ask::Clothes(3, 0)),
-            Line::Do("Nearby peds: clothes back", Ask::Clothes(5, 0)),
-            Line::Do("Write a clothing report", Ask::Clothes(7, 0)),
         ],
     ),
     (
@@ -1046,7 +1039,7 @@ impl Trainer {
             Pick::Vehicles | Pick::VehicleGroup(_) => (0..status.vehicles.len()).map(|i| Self::vehicle_label(status, i)).collect(),
             Pick::GiveNow => (0..status.guns.len()).map(|i| Self::label(&status.guns, i)).collect(),
             Pick::Details => status.details.iter().flat_map(|d| wrapped(d, DETAIL_WIDTH)).collect(),
-            Pick::Outfit | Pick::OutfitNear => status.outfits.clone(),
+            Pick::Outfit => status.outfits.clone(),
         }
     }
 
@@ -1056,7 +1049,7 @@ impl Trainer {
             Pick::Vehicles => self.model as usize,
             Pick::GiveNow => self.give as usize,
             Pick::Details | Pick::VehicleGroup(_) => 0,
-            Pick::Outfit | Pick::OutfitNear => self.outfit as usize,
+            Pick::Outfit => self.outfit as usize,
         };
         let n = Self::items(&Self::status(), what).len();
         self.picking = Some(Picking { what, search: String::new(), at: at.min(n.saturating_sub(1)) });
@@ -1075,9 +1068,9 @@ impl Trainer {
             }
             // Read only: Enter does nothing.
             Pick::Details => {}
-            Pick::Outfit | Pick::OutfitNear => {
+            Pick::Outfit => {
                 self.outfit = index as u32;
-                Self::ask(Ask::Clothes(if what == Pick::Outfit { 1 } else { 4 }, self.outfit));
+                Self::ask(Ask::Clothes(1, self.outfit));
             }
         }
     }
@@ -1132,11 +1125,10 @@ impl Trainer {
             Pick::GiveNow => "Give gun now",
             Pick::Details => "Details",
             Pick::Outfit => "Wear",
-            Pick::OutfitNear => "Nearby peds wear",
         };
         let last_one = match p.what {
             Pick::Vehicles | Pick::VehicleGroup(_) => status.last_vehicle,
-            Pick::GiveNow | Pick::Details | Pick::Outfit | Pick::OutfitNear => None,
+            Pick::GiveNow | Pick::Details | Pick::Outfit => None,
         };
         let items = Self::items(status, p.what);
         let shown = listed(status, p.what, &items, &p.search);
@@ -1173,7 +1165,7 @@ impl Trainer {
             footer: fresh.unwrap_or_else(|| {
                 let enter = match p.what {
                     Pick::Details => "read only",
-                    Pick::Outfit | Pick::OutfitNear => "Enter wear",
+                    Pick::Outfit => "Enter wear",
                     Pick::Vehicles | Pick::VehicleGroup(_) | Pick::GiveNow => "Enter spawn",
                 };
                 format!("{} of {}   type to search   {enter}", p.at + 1, shown.len())
