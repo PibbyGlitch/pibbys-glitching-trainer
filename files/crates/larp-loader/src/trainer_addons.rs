@@ -216,7 +216,7 @@ pub fn set_key_cloner(on: bool) -> String {
 /// On the title's thread; `set` is the game's setter of a lock, checked by its first bytes.
 #[cfg(windows)]
 pub unsafe fn key_cloner(base: usize, position: Option<usize>, set: Option<usize>) {
-    if !KEY_CLONER.load(Relaxed) || CLONER_FRAME.fetch_add(1, Relaxed) % CLONER_EVERY != 0 {
+    if !KEY_CLONER.load(Relaxed) || !CLONER_FRAME.fetch_add(1, Relaxed).is_multiple_of(CLONER_EVERY) {
         return;
     }
     let (Some(me), Some(set)) = (position.and_then(read_vec), set) else { return };
