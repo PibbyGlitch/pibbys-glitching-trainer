@@ -832,11 +832,17 @@ const MODEL_LIST_HASHES_AT: usize = 0x10;
 const MODEL_KIND_AT: usize = 0x99;
 const VEHICLE_KIND: u8 = 5;
 /// A vehicle's model info says what it is twice (found 2026-12-09 on 1.0.2.1, by sorting the 327 models on
-/// each byte of their infos): a type at 0x60c (0 on wheels, 1 plane, 2 quad, 5 helicopter, 7 motorbike,
-/// 8 bicycle, 9 boat, 10 kayak, 12 and 13 trains), and at 0x550 the hash of a class that splits the ones on
+/// each byte of their infos): a type at 0x1dc (0 on wheels, 1 plane, 2 quad, 5 helicopter, 7 motorbike,
+/// 8 bicycle, 9 boat, 10 kayak, 12 and 13 trains), and at 0x120 the hash of a class that splits the ones on
 /// wheels (119 cars, 16 pickups, 11 vans and so on; 0 for a trailer).
-const MODEL_TYPE_AT: usize = 0x60c;
-const MODEL_CLASS_AT: usize = 0x550;
+const MODEL_TYPE_AT: usize = 0x1dc;
+const MODEL_CLASS_AT: usize = 0x120;
+/// A vehicle's model info is 0x430 bytes of a block whose first eight, 0x78 before the info, point at its
+/// record (its model's name as text at 0x138, its name's label at 0x1e0). The pointer at 0x3b8 of an info is
+/// the next block's: names read through it were each the next model's, and a vehicle picked by name came as
+/// the model before it (the user, 2026-12-09: Cargobob gave a Carbon RS, Crake a Coquette). The info's own
+/// model is the one whose name hashes (joaat) to its 0x68; checked so on 326 of the 327.
+const VEHICLE_BLOCK_BEFORE: usize = 0x78;
 /// A vehicle the menu has no group for.
 const NO_GROUP: u8 = 255;
 /// The menu's group of each of [`VEHICLES`], in its order.
@@ -1984,7 +1990,8 @@ impl Game {
     /// On the title's thread, from the deferred call.
     unsafe fn name_vehicles(&self, hashes: Vec<u64>) -> Vec<(u64, String)> {
         // SAFETY (each call below): forwarded from this function's contract.
-        let infos: Vec<(u64, Option<usize>)> = hashes.iter().map(|h| (*h, unsafe { self.model_info(*h) })).collect();
+        let infos: Vec<(u64, Option<usize>)> =
+            hashes.iter().map(|h| (*h, unsafe { self.model_info(*h) }.map(|info| info - VEHICLE_BLOCK_BEFORE))).collect();
         // SAFETY: forwarded from this function's contract.
         unsafe { self.name_infos(infos, "vehicle") }
     }
