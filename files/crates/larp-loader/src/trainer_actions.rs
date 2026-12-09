@@ -462,6 +462,8 @@ pub enum Action {
     TeleportSaved,
     /// The player put this many metres ahead.
     TeleportForward(i32),
+    /// The player put where the map's cursor was last (a marker placed puts the cursor on it).
+    TeleportMap,
     /// The two full peds nearest the player made to fight each other (a test of the riot's call).
     Brawl,
     /// Everything the menu knows of the game, with every list and address, written to `trainer-report.txt`
@@ -2314,6 +2316,10 @@ impl Game {
                 *WARP.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, WARP_FRAMES));
                 Ok(format!("teleported {metres} m ahead"))
             }
+            Action::TeleportMap => {
+                self.ped().ok_or("no player yet")?;
+                crate::trainer_addons::travel_to_map(self.base, self.at(Site::PlayerVehicle))
+            }
             // SAFETY: forwarded from this function's contract.
             Action::Brawl => unsafe { self.brawl() },
             Action::Report => unsafe { self.report() },
@@ -2646,6 +2652,7 @@ impl Game {
             *warp = if left > 1 && written { Some((to, left - 1)) } else { None };
         }
         drop(warp);
+        crate::trainer_addons::travel(self.ped().map(|ped| ped + ENTITY_POSITION_AT), self.base + PLAYER_WORLD_AT);
         crate::trainer_addons::drive(self.at(Site::PlayerVehicle));
         // SAFETY: forwarded from this function's contract.
         unsafe { crate::trainer_addons::clothes::tick(self.base) };

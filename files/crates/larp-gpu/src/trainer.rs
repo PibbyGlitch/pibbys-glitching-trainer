@@ -45,6 +45,7 @@ pub enum Ask {
     SavePosition,
     TeleportSaved,
     TeleportForward(i32),
+    TeleportMap,
     /// The two full peds nearest the player made to fight each other.
     Brawl,
     /// Everything the menu knows of the game written to `trainer-report.txt`.
@@ -385,6 +386,7 @@ const PAGES: &[(&str, &[Line])] = &[
         &[
             Line::Do("Save position", Ask::SavePosition),
             Line::Do("Back to saved position", Ask::TeleportSaved),
+            Line::Do("To the map cursor (or marker)", Ask::TeleportMap),
             Line::Do("10 m ahead", Ask::TeleportForward(10)),
             Line::Do("50 m ahead", Ask::TeleportForward(50)),
         ],

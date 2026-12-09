@@ -7,6 +7,15 @@
 //! made it go faster; raising them once did nothing. The gas is the W key (larp's keyboard driving) or a
 //! pad's right trigger.
 //!
+//! Teleport to the map (found 2026-12-09 on 1.0.2.1, by watching the map's manager while the map's cursor
+//! moved): the manager (the pointer at image + 0x74fc260, which larp's own map mouse uses) keeps the place in
+//! the world the map's cursor is over at +0x430, three floats, the height being the ground's there. It follows
+//! the cursor while the map is open and keeps the last place once it is closed; placing a marker puts the
+//! cursor on it. Where the marker itself is kept was not found (its place is nowhere in memory as two floats).
+//! An entity's position is measured from an origin that moves with the player in whole metres, so the place is
+//! brought into that frame each frame it is written: the origin is the player's place in the world's frame
+//! (a copy the game keeps) less its position.
+//!
 //! Clothing (found 2026-12-08 on 1.0.2.1, from the game's own routine that changes a ped's clothes, at
 //! image + 0x1ad8510): see [`clothes`].
 
@@ -52,16 +61,66 @@ pub fn set_drive_boost(level: i32) -> String {
     }
 }
 
+/// The map's manager, and where it keeps the place in the world its cursor was last over.
+const MAP_MANAGER: usize = 0x74f_c260;
+const MAP_POINTED_AT: usize = 0x430;
+/// Frames the player is held at the place travelled to, and how far above the ground (m).
+const TRAVEL_FRAMES: u32 = 90;
+const TRAVEL_ABOVE: f32 = 1.0;
+/// How near (m) the game's copy of the player's place is to the place travelled to once it has taken it.
+const TRAVEL_TAKEN: f32 = 3.0;
+
+/// A place in the world's frame the player is being put at: the place, the origin last used, frames left.
+#[cfg(windows)]
+static TRAVEL: std::sync::Mutex<Option<([f32; 3], Option<[f32; 3]>, u32)>> = std::sync::Mutex::new(None);
+
+/// The player sent to where the map's cursor was last; what the menu says.
+#[cfg(windows)]
+pub fn travel_to_map(base: usize, player_vehicle: Option<usize>) -> Result<String, String> {
+    if player_vehicle.and_then(read_u64).is_some_and(|v| v > 0x10000) {
+        return Err("get out of the vehicle first".into());
+    }
+    let manager = read_u64(base + MAP_MANAGER).filter(|m| *m > 0x10000).ok_or("the map is not there yet")?;
+    let at = read_vec(manager + MAP_POINTED_AT).ok_or("the map is not there yet")?;
+    if !at.iter().all(|v| v.is_finite() && v.abs() < 20_000.0) || (at[0] == 0.0 && at[1] == 0.0) {
+        return Err("open the map and point at a place first".into());
+    }
+    let to = [at[0], at[1], at[2] + TRAVEL_ABOVE];
+    *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, None, TRAVEL_FRAMES));
+    Ok(format!("teleporting to the map's cursor ({:.0}, {:.0}, {:.0})", at[0], at[1], at[2]))
+}
+
+/// Each frame, on the game's thread: the player's position written while a place is travelled to.
+/// `position` is where the player's ped keeps its position, `world` the game's copy of it in the world's frame.
+#[cfg(windows)]
+pub fn travel(position: Option<usize>, world: usize) {
+    let mut travel = TRAVEL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((to, origin, left)) = *travel else { return };
+    let (Some(position), Some(here), Some(local)) = (position, read_vec(world), position.and_then(read_vec)) else {
+        *travel = None;
+        return;
+    };
+    // The origin as the game has it now, once its copy shows the last write was taken; until then the last one.
+    let taken = (here[0] - to[0]).abs() < TRAVEL_TAKEN && (here[1] - to[1]).abs() < TRAVEL_TAKEN;
+    let origin = match origin {
+        Some(origin) if !taken => origin,
+        _ => [0, 1, 2].map(|i| (here[i] - local[i]).round()),
+    };
+    write_vec(position, [0, 1, 2].map(|i| to[i] - origin[i]));
+    *travel = (left > 1).then_some((to, Some(origin), left - 1));
+}
+
 /// Everything the addons keep up turned off.
 #[cfg(windows)]
 pub fn stop() {
     DRIVE_BOOST.store(0, Relaxed);
+    *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// Whether the addons have work on the game's thread every frame.
 #[cfg(windows)]
 pub fn busy() -> bool {
-    DRIVE_BOOST.load(Relaxed) > 0 || clothes::waiting()
+    DRIVE_BOOST.load(Relaxed) > 0 || clothes::waiting() || TRAVEL.try_lock().is_ok_and(|t| t.is_some())
 }
 
 /// Each frame, on the game's thread: the player's car pushed forward while the gas is held.
