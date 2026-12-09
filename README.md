@@ -1,9 +1,10 @@
 # Pibbys Glitching Trainer
 
 A trainer for **larp** (https://github.com/larpcity/larp): an F4 menu with
-player, weapons, police, vehicles, teleport, time and weather, and chaos
-options, plus a build screen and a launcher. The driving boost (Vehicles page)
-is a work in progress and may not work.
+player, weapons, police, vehicles, clothing, teleport, time and weather, and
+chaos options, plus a build screen and a launcher. The driving boost (Vehicles
+page) and the Clothing page (suits, outfits, strip) are work in progress and
+may not work.
 
 It is an add-on. `Install.cmd` drops it into a larp folder, and larp itself
 stays as released, so new larp releases can be taken at any time.

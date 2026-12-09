@@ -6,6 +6,9 @@
 //! velocity is three floats at +0xd0, with a copy at +0x150. Raising both every frame while the car moves
 //! made it go faster; raising them once did nothing. The gas is the W key (larp's keyboard driving) or a
 //! pad's right trigger.
+//!
+//! Clothing (found 2026-12-08 on 1.0.2.1, from the game's own routine that changes a ped's clothes, at
+//! image + 0x1ad8510): see [`clothes`].
 
 #[cfg(windows)]
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
@@ -58,7 +61,7 @@ pub fn stop() {
 /// Whether the addons have work on the game's thread every frame.
 #[cfg(windows)]
 pub fn busy() -> bool {
-    DRIVE_BOOST.load(Relaxed) > 0
+    DRIVE_BOOST.load(Relaxed) > 0 || clothes::waiting()
 }
 
 /// Each frame, on the game's thread: the player's car pushed forward while the gas is held.
@@ -143,6 +146,12 @@ fn read_u64(address: usize) -> Option<usize> {
 }
 
 #[cfg(windows)]
+fn read_u32(address: usize) -> Option<u32> {
+    let mut b = [0u8; 4];
+    read(address, &mut b).then(|| u32::from_le_bytes(b))
+}
+
+#[cfg(windows)]
 fn read_vec(address: usize) -> Option<[f32; 3]> {
     let mut b = [0u8; 12];
     if !read(address, &mut b) {
@@ -163,4 +172,542 @@ fn write_vec(address: usize, v: [f32; 3]) {
     let mut put = 0usize;
     // SAFETY: a write of our own process from a buffer of that size; a body is plain floats the physics owns.
     unsafe { WriteProcessMemory(GetCurrentProcess(), address as *const _, b.as_ptr().cast(), b.len(), &mut put) };
+}
+
+/// A ped's clothes changed the way the game changes them.
+///
+/// A piece of clothing is a u64: the asset's name hash below, its variant's above (`base` for most). Names
+/// are hashed by [`joaat`] in lower case. The game keeps every asset in a list (`CATALOGUE`), each with a
+/// category that is a plain word hashed (`shoes`, `pants`, `hats`, `undies`, `costume`), and every outfit
+/// (a named list of items) in another (`OUTFITS`).
+///
+/// To change a ped the game takes a handle (`NEW`), copies the ped's look into it (`COPY`), takes items
+/// off by category (`REMOVE`), adds items (`ADD`), asks for the result to be loaded (`BUILD`), and once it
+/// is (`READY`) puts it on the ped (`WEAR`) and gives the handle back (`FREE`). This does the same.
+#[cfg(windows)]
+pub mod clothes {
+    use super::{read, read_u32, read_u64};
+    use crate::trainer_actions::{ENTITY_ID_AT, joaat, jot};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// A function of the game's: where it is from the image's start, and its first bytes in this build.
+    type Check = (usize, [u8; 16]);
+    const NEW: Check = (0x1ad_8d40, [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20, 0x48, 0x89, 0xce, 0x48, 0x8d, 0x0d, 0x67, 0xcd, 0xdb]);
+    const COPY: Check = (0x1ad_8e10, [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xec, 0x78]);
+    const REMOVE: Check = (0x1ad_8ab0, [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x38]);
+    const ADD: Check = (0x1d8_e120, [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28]);
+    const BUILD: Check = (0x279_93d0, [0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0x98, 0x00, 0x00, 0x00, 0x89, 0xce, 0x48, 0x8d]);
+    const READY: Check = (0x27a_53e0, [0x56, 0x48, 0x83, 0xec, 0x20, 0x89, 0xce, 0x48, 0x8d, 0x0d, 0xca, 0x06, 0x0f, 0x05, 0xe8, 0x4d]);
+    const WEAR: Check = (0x277_82f0, [0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xec, 0x80, 0x00, 0x00, 0x00, 0x48, 0x89, 0xcf]);
+    const FREE: Check = (0x1ad_8a70, [0x56, 0x48, 0x83, 0xec, 0x20, 0x89, 0xce, 0x48, 0x8d, 0x0d, 0x3a, 0xd0, 0xdb, 0x05, 0xe8, 0xbd]);
+    /// A ped's clothing component by entity id, and whether that has finished loading what the ped wears.
+    const COMPONENT: Check = (0x50a_16e0, [0x89, 0xc8, 0x25, 0x00, 0x00, 0x3e, 0x00, 0x3d, 0x00, 0x00, 0x06, 0x00, 0x75, 0x34, 0x81, 0xe1]);
+    const SETTLED: Check = (0xab_f950, [0x48, 0x83, 0xec, 0x28, 0xe8, 0x47, 0x80, 0xb0, 0xff, 0x8b, 0x50, 0x04, 0x48, 0x85, 0xd2, 0x74]);
+
+    /// Globals: the asset list, the outfit list, the handle table and the ped pool.
+    const CATALOGUE: usize = 0xab5_66c0;
+    const OUTFITS: usize = 0xab5_6730;
+    const HANDLES: usize = 0x78a_34d0;
+    const PED_POOL: usize = 0xabb_6918;
+    /// A list's count and array, in either list.
+    const LIST_COUNT_AT: usize = 0xc;
+    const LIST_ARRAY_AT: usize = 0x10;
+    /// An asset: its size, and where its category is (its hash is first).
+    const ASSET_BYTES: usize = 0x58;
+    const ASSET_CATEGORY_AT: usize = 0x18;
+    /// An outfit: its size, and its item count and items (its hash is first).
+    const OUTFIT_BYTES: usize = 0x50;
+    const OUTFIT_COUNT_AT: usize = 0x3c;
+    const OUTFIT_ITEMS_AT: usize = 0x40;
+    /// A handle's slot: its size, its item count and items, and its generation (the handle's upper half).
+    const SLOT_BYTES: usize = 0x80;
+    const SLOT_COUNT_AT: usize = 0x4c;
+    const SLOT_ITEMS_AT: usize = 0x50;
+    const SLOT_GENERATION_AT: usize = 0x78;
+    /// What the game passes for the kind of a handle it changes a ped with.
+    const KIND: u8 = 0x1d;
+    /// How many frames a change may take to load before it is given up.
+    const PATIENCE: u32 = 900;
+    /// How many nearby peds one press changes: each takes a handle, and the game has 192.
+    pub const NEARBY: usize = 12;
+
+    /// The categories that are clothes, by the game's word for each. Hair, skin, tattoos and jewellery stay.
+    const GARMENTS: [&str; 32] = [
+        "tshirts", "tshirt", "tanktops", "shirts", "jackets", "hoodies", "pants", "shorts", "skirts", "dress", "swimsuit",
+        "fullbody", "costume", "undies", "bras", "lingerie", "socks", "shoes", "boots", "gloves", "hats", "helmets", "masks",
+        "vests", "towel", "aprons", "cape", "neckwear", "bandanas", "backpacks", "goggles", "headphones",
+    ];
+    /// More of them, whose word is not known: named here by what is in them.
+    const MORE_GARMENTS: [(u32, &str); 10] = [
+        (0x690f_fee0, "sweatshirts"),
+        (0x96b7_9275, "bodices"),
+        (0x4e34_7dc1, "sports bottoms"),
+        (0x3459_6ce1, "sports tops"),
+        (0xf8bb_65be, "armour"),
+        (0xac64_1c9a, "gilets"),
+        (0xbf71_8b3a, "wraps"),
+        (0x5438_003c, "headbands"),
+        (0xd49a_5421, "shades"),
+        (0xaa76_2282, "specs"),
+    ];
+    /// Categories only the female rig's clothes are in: how a ped's rig is guessed.
+    const WOMENS: [&str; 5] = ["bras", "dress", "skirts", "lingerie", "swimsuit"];
+
+    /// Suits kept here by item, so they are on the list wherever the player is. The first two are the
+    /// game's `GARMENT_S01_COSTUMEANIMAL_MR1_000_001` and `..._FR1_000_001`.
+    const SUITS: [(&str, &[u64]); 5] = [
+        ("Animal suit (male)", &[0x44e2_1c90_696f_8cd4]),
+        ("Animal suit (female)", &[0x44e2_1c90_ad37_e894]),
+        ("Animal suit 2 (male)", &[0x44e2_1c90_f8d3_6144]),
+        (
+            "Animal suit 3 with mask and gloves (male)",
+            &[0x44e2_1c90_b6f2_da7a, 0x44e2_1c90_ecd4_9679, 0x44e2_1c90_6df7_e091, 0x1e2f_0834_37d1_4207],
+        ),
+        (
+            "Caped costume (male)",
+            &[
+                0x44e2_1c90_7290_9e34,
+                0x44e2_1c90_fc31_7d49,
+                0x44e2_1c90_bdfb_6b05,
+                0x44e2_1c90_b01f_da7c,
+                0x9a16_9951_8175_868d,
+                0x44e2_1c90_e8b8_0b13,
+            ],
+        ),
+    ];
+
+    /// A change the game is still loading: the ped's entity id and its ticket in the pool, the handle, and
+    /// the frames left to wait.
+    struct Job {
+        id: u32,
+        ticket: u32,
+        handle: u32,
+        left: u32,
+    }
+    static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+    /// The clothes each ped wore before its first change, by entity id.
+    static BEFORE: Mutex<Vec<(u32, Vec<u64>)>> = Mutex::new(Vec::new());
+    /// The outfits on the menu's list after the suits, and the game's outfit count when they were listed.
+    static LISTED: Mutex<(usize, Vec<(u32, String)>)> = Mutex::new((0, Vec::new()));
+    /// When they were listed: the game loads outfits as the player moves, and listing them takes a moment.
+    static LISTED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    const LIST_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+
+    /// Two empty callbacks, as the game passes them.
+    #[repr(align(16))]
+    struct Nothing(#[allow(dead_code)] [u8; 32]);
+
+    struct Game {
+        base: usize,
+        new: unsafe extern "win64" fn(*mut u32, *mut u8, u8),
+        copy: unsafe extern "win64" fn(usize, u32, u8) -> u8,
+        remove: unsafe extern "win64" fn(u32, u32, *mut u8) -> u8,
+        add: unsafe extern "win64" fn(*const u64, u32, u8, u8) -> u8,
+        build: unsafe extern "win64" fn(u32, u8, *mut Nothing, *mut Nothing) -> u8,
+        ready: unsafe extern "win64" fn(u32) -> u8,
+        wear: unsafe extern "win64" fn(usize, u32, *mut Nothing, *mut Nothing) -> u8,
+        free: unsafe extern "win64" fn(u32),
+        component: unsafe extern "win64" fn(u32) -> usize,
+        settled: unsafe extern "win64" fn(usize) -> u8,
+    }
+
+    fn found(base: usize, (at, bytes): Check) -> Option<usize> {
+        let mut b = [0u8; 16];
+        (read(base + at, &mut b) && b == bytes).then_some(base + at)
+    }
+
+    /// The game's functions, when this is the build they were found in.
+    fn game(base: usize) -> Option<Game> {
+        // SAFETY: each address was checked to hold the function this build has there, whose arguments
+        // these are.
+        unsafe {
+            Some(Game {
+                base,
+                new: std::mem::transmute::<usize, unsafe extern "win64" fn(*mut u32, *mut u8, u8)>(found(base, NEW)?),
+                copy: std::mem::transmute::<usize, unsafe extern "win64" fn(usize, u32, u8) -> u8>(found(base, COPY)?),
+                remove: std::mem::transmute::<usize, unsafe extern "win64" fn(u32, u32, *mut u8) -> u8>(found(base, REMOVE)?),
+                add: std::mem::transmute::<usize, unsafe extern "win64" fn(*const u64, u32, u8, u8) -> u8>(found(base, ADD)?),
+                build: std::mem::transmute::<usize, unsafe extern "win64" fn(u32, u8, *mut Nothing, *mut Nothing) -> u8>(
+                    found(base, BUILD)?,
+                ),
+                ready: std::mem::transmute::<usize, unsafe extern "win64" fn(u32) -> u8>(found(base, READY)?),
+                wear: std::mem::transmute::<usize, unsafe extern "win64" fn(usize, u32, *mut Nothing, *mut Nothing) -> u8>(
+                    found(base, WEAR)?,
+                ),
+                free: std::mem::transmute::<usize, unsafe extern "win64" fn(u32)>(found(base, FREE)?),
+                component: std::mem::transmute::<usize, unsafe extern "win64" fn(u32) -> usize>(found(base, COMPONENT)?),
+                settled: std::mem::transmute::<usize, unsafe extern "win64" fn(usize) -> u8>(found(base, SETTLED)?),
+            })
+        }
+    }
+
+    fn u32_at(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+    }
+
+    /// The clothes categories by hash, with a word for each.
+    fn garments() -> &'static HashMap<u32, &'static str> {
+        static ALL: std::sync::OnceLock<HashMap<u32, &'static str>> = std::sync::OnceLock::new();
+        ALL.get_or_init(|| GARMENTS.iter().map(|name| (joaat(name), *name)).chain(MORE_GARMENTS).collect())
+    }
+
+    /// One of the game's two lists read whole: its entries' bytes.
+    fn list(base: usize, global: usize, entry: usize) -> Option<Vec<u8>> {
+        let store = read_u64(base + global).filter(|s| *s > 0x10000)?;
+        let count = read_u32(store + LIST_COUNT_AT)? as usize;
+        let array = read_u64(store + LIST_ARRAY_AT).filter(|a| *a > 0x10000)?;
+        if count == 0 || count > 200_000 {
+            return None;
+        }
+        let mut bytes = vec![0u8; count * entry];
+        read(array, &mut bytes).then_some(bytes)
+    }
+
+    /// Every asset's category, by asset.
+    fn categories(base: usize) -> Option<HashMap<u32, u32>> {
+        let bytes = list(base, CATALOGUE, ASSET_BYTES)?;
+        Some(bytes.chunks_exact(ASSET_BYTES).map(|a| (u32_at(a, 0), u32_at(a, ASSET_CATEGORY_AT))).collect())
+    }
+
+    fn items_at(count: usize, array: usize) -> Vec<u64> {
+        let mut bytes = vec![0u8; count.min(512) * 8];
+        if array < 0x10000 || !read(array, &mut bytes) {
+            return Vec::new();
+        }
+        bytes.chunks_exact(8).map(|b| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])).collect()
+    }
+
+    /// The game's outfits: each one's name hash and items.
+    fn outfits(base: usize) -> Vec<(u32, Vec<u64>)> {
+        let Some(bytes) = list(base, OUTFITS, OUTFIT_BYTES) else { return Vec::new() };
+        bytes
+            .chunks_exact(OUTFIT_BYTES)
+            .map(|o| {
+                let array = u64::from_le_bytes(o[OUTFIT_ITEMS_AT..OUTFIT_ITEMS_AT + 8].try_into().unwrap_or([0; 8])) as usize;
+                (u32_at(o, 0), items_at(u32_at(o, OUTFIT_COUNT_AT) as usize, array))
+            })
+            .collect()
+    }
+
+    /// The items of `all` that are clothes.
+    fn clothes_of(all: &[u64], categories: &HashMap<u32, u32>) -> Vec<u64> {
+        all.iter().copied().filter(|item| categories.get(&(*item as u32)).is_some_and(|c| garments().contains_key(c))).collect()
+    }
+
+    /// The menu's list: the suits, then every outfit of the game's that has clothes in it, named by them.
+    pub fn names(base: usize) -> Vec<String> {
+        let mut listed = LISTED.lock().unwrap_or_else(|e| e.into_inner());
+        let count = read_u64(base + OUTFITS).and_then(|s| read_u32(s + LIST_COUNT_AT)).unwrap_or(0) as usize;
+        let mut at = LISTED_AT.lock().unwrap_or_else(|e| e.into_inner());
+        if count != listed.0 && at.is_none_or(|t| t.elapsed() >= LIST_EVERY) {
+            *at = Some(std::time::Instant::now());
+            let categories = categories(base).unwrap_or_default();
+            let mut all: Vec<(u32, String)> = outfits(base)
+                .into_iter()
+                .filter_map(|(hash, items)| {
+                    let mut words: Vec<&str> = Vec::new();
+                    for item in clothes_of(&items, &categories) {
+                        let word = garments()[&categories[&(item as u32)]];
+                        if !words.contains(&word) {
+                            words.push(word);
+                        }
+                    }
+                    (!words.is_empty()).then(|| (hash, words.join(", ")))
+                })
+                .collect();
+            all.sort_by(|a, b| a.1.cmp(&b.1));
+            for (n, (_, text)) in all.iter_mut().enumerate() {
+                *text = format!("{text} #{}", n + 1);
+            }
+            *listed = (count, all);
+        }
+        SUITS.iter().map(|(name, _)| (*name).to_owned()).chain(listed.1.iter().map(|(_, text)| text.clone())).collect()
+    }
+
+    /// The item at `index` of [`names`]: its name and its clothes.
+    fn pick(base: usize, index: usize, categories: &HashMap<u32, u32>) -> Result<(String, Vec<u64>), String> {
+        if let Some((name, items)) = SUITS.get(index) {
+            return Ok(((*name).to_owned(), items.to_vec()));
+        }
+        let (hash, text) = LISTED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .get(index - SUITS.len())
+            .cloned()
+            .ok_or("no such outfit on the list")?;
+        let items = outfits(base).into_iter().find(|(h, _)| *h == hash).ok_or("the game no longer has that outfit loaded")?.1;
+        Ok((text, clothes_of(&items, categories)))
+    }
+
+    /// The ped pool's storage, record size, and the flags and mask that say which records are live.
+    fn pool(base: usize) -> Option<(usize, usize, usize, u32)> {
+        let pool = read_u64(base + PED_POOL).filter(|p| *p > 0x10000)?;
+        let storage = read_u64(pool).filter(|s| *s > 0x10000)?;
+        let size = read_u32(pool + 8).filter(|s| *s > 0)? as usize;
+        Some((storage, size, read_u64(pool + 0x28)?, read_u32(pool + 0x30)?))
+    }
+
+    /// A ped's ticket, as the game keeps one to find the ped again: its place in the pool under the
+    /// record's generation.
+    fn ticket(base: usize, ped: usize) -> Option<u32> {
+        let (storage, size, flags, mask) = pool(base)?;
+        let index = ped.checked_sub(storage)? / size;
+        let flags = read_u32(flags + index * 4)?;
+        (storage + index * size == ped && index < 0x2_0000 && !flags & mask == 0).then_some(flags & 0xfffe_0000 | index as u32)
+    }
+
+    /// A ped's record by its ticket, the way the game finds it; `None` once the ped is gone.
+    fn record(base: usize, ticket: u32) -> Option<usize> {
+        let (storage, size, flags, mask) = pool(base)?;
+        let index = (ticket & 0x1_ffff) as usize;
+        let flags = read_u32(flags + index * 4)?;
+        (!flags & mask == 0 && flags & 0x7fe_0000 == ticket & 0xfffe_0000).then_some(storage + index * size)
+    }
+
+    /// What a handle holds: its items, with an outfit among them opened into its own.
+    fn held(base: usize, handle: u32, categories: &HashMap<u32, u32>) -> Vec<u64> {
+        let index = (handle & 0xffff) as usize;
+        if index >= read_u32(base + HANDLES + 4).unwrap_or(0) as usize {
+            return Vec::new();
+        }
+        let slot = base + HANDLES + 8 + index * SLOT_BYTES;
+        if read_u32(slot + SLOT_GENERATION_AT).map(|g| g & 0xffff) != Some(handle >> 16) {
+            return Vec::new();
+        }
+        let items = items_at(read_u32(slot + SLOT_COUNT_AT).unwrap_or(0) as usize, read_u64(slot + SLOT_ITEMS_AT).unwrap_or(0));
+        if items.iter().all(|item| categories.contains_key(&(*item as u32))) {
+            return items;
+        }
+        let outfits = outfits(base);
+        items
+            .into_iter()
+            .flat_map(|item| match outfits.iter().find(|(hash, _)| *hash == item as u32) {
+                Some((_, inside)) if !categories.contains_key(&(item as u32)) => inside.clone(),
+                _ => vec![item],
+            })
+            .collect()
+    }
+
+    /// Items as the log shows them: asset, variant and category.
+    fn shown(items: &[u64], categories: &HashMap<u32, u32>) -> String {
+        let one = |item: &u64| {
+            let category = categories.get(&(*item as u32)).copied();
+            let word = category.and_then(|c| garments().get(&c).map(|w| (*w).to_owned()));
+            format!("{:08x}:{:08x}/{}", *item as u32, item >> 32, word.unwrap_or_else(|| format!("{:08x}", category.unwrap_or(0))))
+        };
+        items.iter().map(one).collect::<Vec<_>>().join(" ")
+    }
+
+    /// What a ped is to wear.
+    enum Look {
+        /// Nothing: every piece of clothing off.
+        Bare,
+        /// These clothes in place of its own.
+        Wear(Vec<u64>),
+        /// What it wore before its first change.
+        Before,
+        /// The animal suit for its rig.
+        Animal,
+    }
+
+    /// A ped's look copied into a new handle; the handle is the caller's to free.
+    ///
+    /// # Safety
+    /// On the game's thread, in a frame's update.
+    unsafe fn copied(game: &Game, ped: usize) -> Result<u32, String> {
+        let id = read_u32(ped + ENTITY_ID_AT).ok_or("the ped does not read")?;
+        // SAFETY: the game's own checks before it changes a ped's clothes, with its own functions.
+        let settled = unsafe {
+            let component = (game.component)(id);
+            component != 0 && (game.settled)(component) != 0
+        };
+        if !settled {
+            return Err("its clothes are still loading".into());
+        }
+        let (mut handle, mut again) = (0xffffu32, [0u8; 16]);
+        // SAFETY: as the game calls them: a handle asked for, then the ped's look copied into it.
+        unsafe {
+            (game.new)(&mut handle, again.as_mut_ptr(), KIND);
+            if handle & 0xffff == 0xffff {
+                return Err("the game has no free clothing handle".into());
+            }
+            if (game.copy)(ped, handle, 2) == 0 {
+                (game.free)(handle);
+                return Err("the game would not copy its look".into());
+            }
+        }
+        Ok(handle)
+    }
+
+    /// One ped's clothes changed: asked of the game, and put on by [`tick`] once loaded.
+    ///
+    /// # Safety
+    /// On the game's thread, in a frame's update.
+    unsafe fn change(game: &Game, categories: &HashMap<u32, u32>, ped: usize, look: &Look) -> Result<String, String> {
+        let id = read_u32(ped + ENTITY_ID_AT).ok_or("the ped does not read")?;
+        let ticket = ticket(game.base, ped).ok_or("not a live ped of the pool")?;
+        if JOBS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|job| job.id == id) {
+            return Err("still changing".into());
+        }
+        let before = BEFORE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == id).map(|(_, items)| items.clone());
+        if matches!(look, Look::Before) && before.is_none() {
+            return Err("nothing was changed".into());
+        }
+        // SAFETY: forwarded from this function's contract.
+        let handle = unsafe { copied(game, ped) }?;
+        let worn = held(game.base, handle, categories);
+        jot(format_args!("clothes: ped {id:#x}: handle {handle:#x} holds {} items: {}", worn.len(), shown(&worn, categories)));
+        let own = clothes_of(&worn, categories);
+        let womens = WOMENS.map(joaat);
+        let add: Vec<u64> = match look {
+            Look::Bare => Vec::new(),
+            Look::Wear(items) => items.clone(),
+            Look::Before => before.clone().unwrap_or_default(),
+            Look::Animal if own.iter().any(|item| categories.get(&(*item as u32)).is_some_and(|c| womens.contains(c))) => SUITS[1].1.to_vec(),
+            Look::Animal => SUITS[0].1.to_vec(),
+        };
+        if before.is_none() {
+            let mut kept = BEFORE.lock().unwrap_or_else(|e| e.into_inner());
+            if kept.len() >= 256 {
+                kept.remove(0);
+            }
+            kept.push((id, own));
+        }
+        let (mut off, mut on) = (0, 0);
+        // SAFETY: as the game calls them, on a handle it gave: each kind of clothing taken off, the new
+        // items added, and the result asked for.
+        let asked = unsafe {
+            for category in garments().keys() {
+                for _ in 0..8 {
+                    let mut out = [0u8; 32];
+                    if (game.remove)(handle, *category, out.as_mut_ptr()) == 0 {
+                        break;
+                    }
+                    off += 1;
+                }
+            }
+            for item in &add {
+                if (game.add)(item, handle, 0, 0) != 0 {
+                    on += 1;
+                } else {
+                    jot(format_args!("clothes: ped {id:#x}: the game would not add {}", shown(&[*item], categories)));
+                }
+            }
+            let (mut a, mut b) = (Nothing([0; 32]), Nothing([0; 32]));
+            (game.build)(handle, KIND, &mut a, &mut b) != 0
+        };
+        let now = held(game.base, handle, categories);
+        jot(format_args!(
+            "clothes: ped {id:#x}: {off} off, {on} of {} on, asked {asked}; now {} items, clothes: {}",
+            add.len(),
+            now.len(),
+            shown(&clothes_of(&now, categories), categories)
+        ));
+        if !asked {
+            // SAFETY: the handle is ours and nothing else holds it.
+            unsafe { (game.free)(handle) };
+            return Err("the game would not build the outfit".into());
+        }
+        JOBS.lock().unwrap_or_else(|e| e.into_inner()).push(Job { id, ticket, handle, left: PATIENCE });
+        Ok(format!("{off} off, {on} of {} on", add.len()))
+    }
+
+    /// Whether a change waits for the game to load it.
+    pub fn waiting() -> bool {
+        JOBS.try_lock().is_ok_and(|jobs| !jobs.is_empty())
+    }
+
+    /// Each frame, on the game's thread: the changes the game has loaded are put on their peds.
+    ///
+    /// # Safety
+    /// On the game's thread, in a frame's update.
+    pub unsafe fn tick(base: usize) {
+        let mut jobs = JOBS.lock().unwrap_or_else(|e| e.into_inner());
+        if jobs.is_empty() {
+            return;
+        }
+        let Some(game) = game(base) else { return jobs.clear() };
+        jobs.retain_mut(|job| {
+            job.left -= 1;
+            // SAFETY: the game's own question of a handle it gave.
+            let ready = unsafe { (game.ready)(job.handle) } != 0;
+            if !ready && job.left > 0 {
+                return true;
+            }
+            let (id, waited) = (job.id, PATIENCE - job.left);
+            match record(base, job.ticket) {
+                Some(ped) if ready => {
+                    let (mut a, mut b) = (Nothing([0; 32]), Nothing([0; 32]));
+                    // SAFETY: as the game calls it once the outfit is loaded: a live ped and its handle.
+                    let worn = unsafe { (game.wear)(ped, job.handle, &mut a, &mut b) } != 0;
+                    jot(format_args!("clothes: ped {id:#x}: loaded after {waited} frames, put on: {worn}"));
+                }
+                Some(_) => jot(format_args!("clothes: ped {id:#x}: not loaded after {waited} frames, given up")),
+                None => jot(format_args!("clothes: ped {id:#x}: gone after {waited} frames")),
+            }
+            // SAFETY: the handle is ours; the game frees its own the same way after the ped wears it.
+            unsafe { (game.free)(job.handle) };
+            false
+        });
+    }
+
+    /// What the menu asked: `what` is 0 strip, 1 wear item `index` of [`names`], 2 the clothes from before;
+    /// 3, 4 and 5 the same for the peds in `near`; 6 animal suits for them; 7 a report in `trainer.log`.
+    ///
+    /// # Safety
+    /// On the game's thread, in a frame's update; `player` and `near` are live ped records.
+    pub unsafe fn ask(base: usize, player: Option<usize>, near: &[usize], what: u32, index: u32) -> Result<String, String> {
+        let game = game(base).ok_or("not found in this game build")?;
+        let categories = categories(base).ok_or("the game's clothing list does not read")?;
+        let me = player.ok_or("no player yet")?;
+        if what == 7 {
+            for ped in std::iter::once(me).chain(near.iter().take(3).copied()) {
+                let id = read_u32(ped + ENTITY_ID_AT).unwrap_or(0);
+                // SAFETY: forwarded from this function's contract; the handle is freed here.
+                match unsafe { copied(&game, ped) } {
+                    Ok(handle) => {
+                        let worn = held(base, handle, &categories);
+                        jot(format_args!(
+                            "clothes report: ped {id:#x}, ticket {:#x}: {} items: {}",
+                            ticket(base, ped).unwrap_or(0),
+                            worn.len(),
+                            shown(&worn, &categories)
+                        ));
+                        // SAFETY: the handle is ours and nothing else holds it.
+                        unsafe { (game.free)(handle) };
+                    }
+                    Err(why) => jot(format_args!("clothes report: ped {id:#x}: {why}")),
+                }
+            }
+            let used = (0..read_u32(base + HANDLES + 4).unwrap_or(0) as usize)
+                .filter(|i| read_u32(base + HANDLES + 8 + i * SLOT_BYTES + SLOT_GENERATION_AT).is_some_and(|g| g & 0xff_0000 != 0))
+                .count();
+            jot(format_args!("clothes report: {} assets, {} outfits, {used} handles in use", categories.len(), outfits(base).len()));
+            return Ok("clothing report written to trainer.log".into());
+        }
+        let (look, name) = match what % 3 {
+            _ if what == 6 => (Look::Animal, "animal suits".to_owned()),
+            0 => (Look::Bare, "stripped".to_owned()),
+            1 => {
+                let (name, items) = pick(base, index as usize, &categories)?;
+                (Look::Wear(items), name)
+            }
+            _ => (Look::Before, "clothes back".to_owned()),
+        };
+        if what < 3 {
+            // SAFETY: forwarded from this function's contract.
+            return unsafe { change(&game, &categories, me, &look) }.map(|done| format!("{name}: {done}"));
+        }
+        let mut changed = 0;
+        for ped in near {
+            // SAFETY: forwarded from this function's contract.
+            match unsafe { change(&game, &categories, *ped, &look) } {
+                Ok(_) => changed += 1,
+                Err(why) => jot(format_args!("clothes: ped at {ped:#x}: {why}")),
+            }
+        }
+        Ok(format!("{name}: {changed} of {} nearby peds", near.len()))
+    }
 }

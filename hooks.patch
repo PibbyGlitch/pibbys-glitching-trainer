@@ -1,5 +1,5 @@
 diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
-index 485c3a0a..a02c36c6 100644
+index 485c3a0a..6eb5109e 100644
 --- a/apps/larp/src/run.rs
 +++ b/apps/larp/src/run.rs
 @@ -273,6 +273,22 @@ pub fn run(
@@ -25,7 +25,7 @@ index 485c3a0a..a02c36c6 100644
      let late = LateDlls {
          host: resolver.host.clone(),
          title_dir: title_dir.to_owned(),
-@@ -1050,3 +1066,54 @@ mod quiet_title_watchdog_tests {
+@@ -1050,3 +1066,56 @@ mod quiet_title_watchdog_tests {
          assert!(finished.load(Ordering::Acquire));
      }
  }
@@ -61,6 +61,7 @@ index 485c3a0a..a02c36c6 100644
 +        A::AddCash(dollars) => Action::AddCash(dollars),
 +        A::GiveGun(n) => Action::GiveGun(n),
 +        A::DriveBoost(level) => Action::DriveBoost(level),
++        A::Clothes(what, index) => Action::Clothes(what, index),
 +    });
 +}
 +
@@ -78,6 +79,7 @@ index 485c3a0a..a02c36c6 100644
 +        weapons: i.weapons,
 +        guns: i.guns,
 +        details: i.details,
++        outfits: i.outfits,
 +    }
 +}
 diff --git a/crates/larp-gpu/Cargo.toml b/crates/larp-gpu/Cargo.toml

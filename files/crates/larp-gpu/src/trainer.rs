@@ -60,6 +60,9 @@ pub enum Ask {
     GiveGun(u32),
     /// The driving boost's level, 0 for off (a Trainer addon).
     DriveBoost(i32),
+    /// A change of clothes (a Trainer addon): 0 strip, 1 wear the item of [`Status::outfits`] given, 2 the
+    /// clothes from before; 3 to 5 the same for the peds nearby, 6 animal suits for them, 7 a report.
+    Clothes(u32, u32),
 }
 
 /// What the game shows the menu, as last read on its thread.
@@ -79,6 +82,8 @@ pub struct Status {
     pub guns: Vec<String>,
     /// What the game side reads for whoever works on the menu, a line each.
     pub details: Vec<String>,
+    /// The suits and outfits there are to wear; [`Ask::Clothes`] counts in this order.
+    pub outfits: Vec<String>,
 }
 
 /// What the engine lends the menu: a function that queues an [`Ask`] for the game's thread, one that
@@ -156,6 +161,10 @@ enum Pick {
     /// A gun given now.
     GiveNow,
     Details,
+    /// Something for the player to wear.
+    Outfit,
+    /// Something for the peds nearby to wear.
+    OutfitNear,
 }
 
 /// An open list: what it lists, what was typed, and the item picked among those shown.
@@ -208,6 +217,7 @@ const WORLD: usize = 6;
 const CHAOS: usize = 7;
 const INFO: usize = 8;
 const CHEAT_VEHICLES: usize = 9;
+const CLOTHING: usize = 10;
 
 /// How many explosion types the slider goes through before it wraps; the game gives a type past its own
 /// list a default one of its own.
@@ -326,6 +336,7 @@ const PAGES: &[(&str, &[Line])] = &[
             Line::Page("Vehicles", VEHICLES),
             Line::Page("Teleport", TELEPORT),
             Line::Page("Time and weather", WORLD),
+            Line::Page("Clothing", CLOTHING),
             Line::Page("Chaos", CHAOS),
             Line::Page("Info", INFO),
         ],
@@ -422,6 +433,19 @@ const PAGES: &[(&str, &[Line])] = &[
             Line::Do("Vehicle 7", Ask::Vehicle(6)),
             Line::Do("Vehicle 8", Ask::Vehicle(7)),
             Line::Do("Vehicle 9", Ask::Vehicle(8)),
+        ],
+    ),
+    (
+        "Clothing",
+        &[
+            Line::Pick("Wear a suit or outfit", Pick::Outfit),
+            Line::Do("Strip", Ask::Clothes(0, 0)),
+            Line::Do("Clothes back", Ask::Clothes(2, 0)),
+            Line::Do("Nearby peds: animal suits", Ask::Clothes(6, 0)),
+            Line::Pick("Nearby peds: wear", Pick::OutfitNear),
+            Line::Do("Nearby peds: strip", Ask::Clothes(3, 0)),
+            Line::Do("Nearby peds: clothes back", Ask::Clothes(5, 0)),
+            Line::Do("Write a clothing report", Ask::Clothes(7, 0)),
         ],
     ),
 ];
@@ -789,6 +813,8 @@ struct Trainer {
     model: u32,
     /// The gun given last.
     give: u32,
+    /// The suit or outfit picked last.
+    outfit: u32,
     hour: i32,
     weather: usize,
     /// The gravity asked for last, in tenths of a metre a second squared.
@@ -826,6 +852,7 @@ impl Trainer {
             wanted: 0,
             model: 0,
             give: 0,
+            outfit: 0,
             hour: 12,
             weather: 0,
             gravity: GRAVITY_NORMAL,
@@ -949,6 +976,7 @@ impl Trainer {
             Pick::Vehicles => (0..status.vehicles.len()).map(|i| Self::vehicle_label(status, i)).collect(),
             Pick::GiveNow => (0..status.guns.len()).map(|i| Self::label(&status.guns, i)).collect(),
             Pick::Details => status.details.iter().flat_map(|d| wrapped(d, DETAIL_WIDTH)).collect(),
+            Pick::Outfit | Pick::OutfitNear => status.outfits.clone(),
         }
     }
 
@@ -958,6 +986,7 @@ impl Trainer {
             Pick::Vehicles => self.model as usize,
             Pick::GiveNow => self.give as usize,
             Pick::Details => 0,
+            Pick::Outfit | Pick::OutfitNear => self.outfit as usize,
         };
         let n = Self::items(&Self::status(), what).len();
         self.picking = Some(Picking { what, search: String::new(), at: at.min(n.saturating_sub(1)) });
@@ -976,6 +1005,10 @@ impl Trainer {
             }
             // Read only: Enter does nothing.
             Pick::Details => {}
+            Pick::Outfit | Pick::OutfitNear => {
+                self.outfit = index as u32;
+                Self::ask(Ask::Clothes(if what == Pick::Outfit { 1 } else { 4 }, self.outfit));
+            }
         }
     }
 
@@ -1026,10 +1059,12 @@ impl Trainer {
             Pick::Vehicles => "Vehicles",
             Pick::GiveNow => "Give gun now",
             Pick::Details => "Details",
+            Pick::Outfit => "Wear",
+            Pick::OutfitNear => "Nearby peds wear",
         };
         let last_one = match p.what {
             Pick::Vehicles => status.last_vehicle,
-            Pick::GiveNow | Pick::Details => None,
+            Pick::GiveNow | Pick::Details | Pick::Outfit | Pick::OutfitNear => None,
         };
         let items = Self::items(status, p.what);
         let shown = shown(&items, &p.search);
@@ -1064,7 +1099,11 @@ impl Trainer {
             lines,
             at: p.at - first,
             footer: fresh.unwrap_or_else(|| {
-                let enter = if p.what == Pick::Details { "read only" } else { "Enter spawn" };
+                let enter = match p.what {
+                    Pick::Details => "read only",
+                    Pick::Outfit | Pick::OutfitNear => "Enter wear",
+                    Pick::Vehicles | Pick::GiveNow => "Enter spawn",
+                };
                 format!("{} of {}   type to search   {enter}", p.at + 1, shown.len())
             }),
             scroll: (shown.len() > rows).then(|| (first as f32 / len, rows as f32 / len)),

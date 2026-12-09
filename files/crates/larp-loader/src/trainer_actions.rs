@@ -474,6 +474,8 @@ pub enum Action {
     ExplosiveRounds(i32),
     /// The driving boost's level, 0 for off (`crate::trainer_addons`).
     DriveBoost(i32),
+    /// A change of clothes (a Trainer addon): what to do, and the item of [`Info::outfits`] it is for.
+    Clothes(u32, u32),
     /// This many dollars added to the player's cash.
     AddCash(i32),
     /// The gun at this place in [`Info::guns`] bought from nowhere: the purchase a gun shop starts, made from
@@ -559,6 +561,8 @@ pub struct Info {
     pub guns: Vec<String>,
     /// What the menu reads of the game for whoever works on it, a line each (`what: value`).
     pub details: Vec<String>,
+    /// The suits and outfits there are to wear; [`Action::Clothes`] counts in this order.
+    pub outfits: Vec<String>,
 }
 
 /// The title's deferred call takes four words: what the function is given, the function, how its
@@ -773,6 +777,8 @@ const KIND_PED: u32 = 0x6_0000;
 const FULL_PED_COMPONENT: usize = 11;
 /// How far from the player a ped may be to be made to brawl.
 const BRAWL_RANGE: f32 = 30.0;
+/// How near a ped is (m) for a change of clothes asked for the nearby peds.
+const CLOTHES_RANGE: f32 = 40.0;
 
 /// The vehicle cheats' spawn: a model by its hash, in front of the player.
 const VEHICLE_SPAWN: (usize, [u8; 8]) = (0x301_1d30, [0x56, 0x48, 0x81, 0xec, 0xe0, 0x07, 0x00, 0x00]);
@@ -1061,7 +1067,7 @@ fn health_looks_whole(health: usize) -> bool {
 
 /// A line of the trainer's own log, `trainer.log` in the data folder (`LARP_DATA_DIR`), which is outside the
 /// repository: the console keeps only the layer's summary lines, so what the menu did is kept here.
-fn jot(line: std::fmt::Arguments) {
+pub(crate) fn jot(line: std::fmt::Arguments) {
     use std::io::Write;
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let Some(dir) = std::env::var_os("LARP_DATA_DIR") else { return };
@@ -1336,6 +1342,7 @@ impl Game {
             guns: known_gun_types().iter().map(|(_, name)| name.clone()).collect(),
             // SAFETY: forwarded from this function's contract.
             details: unsafe { self.details() },
+            outfits: self.ped().map(|_| crate::trainer_addons::clothes::names(self.base)).unwrap_or_default(),
         }
     }
 
@@ -2265,6 +2272,16 @@ impl Game {
                 Ok(format!("gravity {strength:.1} m/s2"))
             }
             Action::DriveBoost(level) => Ok(crate::trainer_addons::set_drive_boost(level)),
+            Action::Clothes(what, index) => {
+                let near: Vec<usize> = self
+                    .nearest(&self.peds().unwrap_or_default(), self.position(), crate::trainer_addons::clothes::NEARBY)
+                    .into_iter()
+                    .filter(|(far, _)| *far <= CLOTHES_RANGE)
+                    .map(|(_, ped)| ped)
+                    .collect();
+                // SAFETY: forwarded from this function's contract; the peds were read from the pool now.
+                unsafe { crate::trainer_addons::clothes::ask(self.base, self.ped(), &near, what, index) }
+            }
             Action::ExplosiveRounds(kind) => {
                 if kind >= 0 {
                     self.function(ADD_EXPLOSION).ok_or("not found in this game build")?;
@@ -2577,6 +2594,8 @@ impl Game {
         }
         drop(warp);
         crate::trainer_addons::drive(self.at(Site::PlayerVehicle));
+        // SAFETY: forwarded from this function's contract.
+        unsafe { crate::trainer_addons::clothes::tick(self.base) };
         // A net under the hooks, which should leave nothing to catch: a level seen while never wanted is
         // logged (it means a way to the stars the hooks miss) and cleared. Without the hooks (another build)
         // this is all there is.
