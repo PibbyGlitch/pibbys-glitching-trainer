@@ -2307,7 +2307,7 @@ impl Game {
     /// # Safety
     /// On the title's thread, from the deferred call.
     unsafe fn set_wanted(&self, level: i32) -> Result<String, String> {
-        let level = level.clamp(0, 5);
+        let level = level.clamp(0, 6);
         let ped = self.ped().ok_or("no player yet")?;
         let set = self.at(Site::WantedSet).ok_or("not found in this game build")?;
         // SAFETY: forwarded from this function's contract.

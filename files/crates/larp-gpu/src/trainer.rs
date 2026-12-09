@@ -1245,7 +1245,7 @@ impl Trainer {
     fn slide(&mut self, slider: Slider, by: i32) {
         match slider {
             Slider::Wanted => {
-                self.wanted = (self.wanted + by).clamp(0, 5);
+                self.wanted = (self.wanted + by).clamp(0, 6);
                 Self::ask(Ask::SetWanted(self.wanted));
             }
             Slider::Hour => {
@@ -1294,7 +1294,7 @@ impl Trainer {
     fn enter(&mut self, page: usize) {
         let status = Self::status();
         match page {
-            POLICE => self.wanted = status.wanted.unwrap_or(self.wanted).clamp(0, 5),
+            POLICE => self.wanted = status.wanted.unwrap_or(self.wanted).clamp(0, 6),
             WORLD => {
                 self.hour = status.clock.map_or(self.hour, |(h, _)| h);
                 if let Some(now) = &status.weather

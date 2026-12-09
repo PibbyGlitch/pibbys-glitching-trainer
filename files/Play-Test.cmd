@@ -5,7 +5,7 @@ if exist "%LOCALAPPDATA%\victory\nvidia-sdk\Streamline\bin\x64" set "LARP_DLSS_P
 set "LARP_NO_MODS=1"
 set "LARP_SHADER_REPLACE=%~dp0target\shader-replace"
 set "LARP_TRAINER_MENU=1"
-set "LARP_DISPLAY_MODE=windowed"
+set "LARP_DISPLAY_MODE=borderless"
 set "LARP_PRELOAD_THREADS=high"
 set "LARP_EXE=%~dp0target\release\larp.exe"
 set "LARP_GAME_DIR=%~dp0.."
