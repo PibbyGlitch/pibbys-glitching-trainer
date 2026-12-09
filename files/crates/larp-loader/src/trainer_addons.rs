@@ -34,6 +34,11 @@
 //! use. A type's components are described 0x238 bytes a type at image + 0xabbf3b0: how many kinds a record
 //! has at 0x14, the lock's kind at 0x77, each record's places (`u16`, 0xffff for none) at 0x20, and the
 //! kinds' stores (first, size) at 0x30. A component points back at its entity at 8 (low four bits are flags).
+//! A car unlocked so would not start (the user, 2026-12-09), for the game's cloner goes on to the car's engine,
+//! component 0x12 of a second description of a vehicle's components at image + 0xabbdfd0 (laid out as the
+//! first): it sets byte 0x7d where bit 19 of the flags at 0x10 is set, byte 0x80 and the eight at 0x84 to 1,
+//! and clears bits 12 and 13 of the flags, telling who listens (`(engine + 0x18, bit)` at 0x30, when 0x18 or
+//! 0x28 is not null). Read live, every parked car had bit 13 set and no car with its engine on had.
 //! What unlocks the game's own cloner (a mission gives it as an app of the phone) was not found, so the
 //! trainer does its work instead: the cars near the player are unlocked as a clone that went well does.
 //!
@@ -186,6 +191,15 @@ const VEHICLE_TYPE: usize = 2;
 const LOCK_KIND_AT: usize = 0x77;
 const LOCK_AT: usize = 0xf4c;
 const UNLOCKED: u32 = 1;
+/// The description of a vehicle's components the engine is in, and the engine among them.
+const VEHICLE_KINDS: usize = 0xabb_dfd0;
+const ENGINE_KIND: usize = 0x12;
+const ENGINE_FLAGS_AT: usize = 0x10;
+/// The engine's flags a cloned car loses, and the one that says it has what byte 0x7d bypasses.
+const ENGINE_HELD: [u32; 2] = [12, 13];
+const ENGINE_GUARDED: u32 = 1 << 19;
+/// How far past its base the game's image is looked for a function in.
+const IMAGE_MOST: usize = 0xc00_0000;
 /// The most lock states the game's own setter takes.
 const LOCK_STATES: u32 = 0x14;
 /// How near the player a car is unlocked (m), and how many frames between looks.
@@ -225,22 +239,13 @@ pub unsafe fn key_cloner(base: usize, position: Option<usize>, set: Option<usize
     let Some(pool) = read_u64(base + ENTITY_POOLS + VEHICLE_TYPE * 8).filter(|p| *p > 0x10000) else { return };
     let kinds = base + ENTITY_KINDS + VEHICLE_TYPE * ENTITY_KINDS_SIZE;
     let mut kind = [0u8; 1];
-    let (Some(storage), Some(size), Some(count), Some(used), Some(each), Some(places), Some(stores)) = (
-        read_u64(pool),
-        read_u32(pool + 8),
-        read_u32(pool + 0xc),
-        read_u64(pool + 0x28),
-        read_u32(kinds + 0x14),
-        read_u64(kinds + 0x20),
-        read_u64(kinds + 0x30),
-    ) else {
+    let (Some(storage), Some(size), Some(count), Some(used)) = (read_u64(pool), read_u32(pool + 8), read_u32(pool + 0xc), read_u64(pool + 0x28)) else {
         return;
     };
-    if !read(kinds + LOCK_KIND_AT, &mut kind) || kind[0] == 0xff || count > 4096 || each > 256 {
+    if !read(kinds + LOCK_KIND_AT, &mut kind) || kind[0] == 0xff || count > 4096 {
         return;
     }
-    let (size, count, each, kind) = (size as usize, count as usize, each as usize, kind[0] as usize);
-    let (Some(first), Some(wide)) = (read_u64(stores + kind * 16), read_u64(stores + kind * 16 + 8)) else { return };
+    let (size, count, kind) = (size as usize, count as usize, kind[0] as usize);
     let mut slots = vec![0u8; count * 4];
     if !read(used, &mut slots) {
         return;
@@ -252,21 +257,63 @@ pub unsafe fn key_cloner(base: usize, position: Option<usize>, set: Option<usize
         }
         let entity = storage + i * size;
         let near = read_vec(entity + POSITION_AT).is_some_and(|at| (0..3).map(|c| (at[c] - me[c]).powi(2)).sum::<f32>() <= CLONER_REACH * CLONER_REACH);
-        let mut place = [0u8; 2];
-        if !near || !read(places + 2 * (i * each + kind), &mut place) || place == [0xff, 0xff] {
+        if !near {
             continue;
         }
-        let lock = first + u16::from_le_bytes(place) as usize * wide;
-        if read_u64(lock + 8).map(|e| e & !0xf) != Some(entity) {
-            continue;
+        let Some(lock) = component(kinds, kind, i, entity) else { continue };
+        if let Some(state) = read_u32(lock + LOCK_AT).filter(|s| *s != UNLOCKED && *s <= LOCK_STATES) {
+            // SAFETY: as the game's key cloner calls it on a car it opened.
+            unsafe { set(lock, UNLOCKED, 0, 0) };
+            if CLONER_SAID.fetch_add(1, Relaxed) < 40 {
+                crate::trainer_actions::jot(format_args!("key cloner: vehicle {i} unlocked, its lock was {state}"));
+            }
         }
-        let Some(state) = read_u32(lock + LOCK_AT).filter(|s| *s != UNLOCKED && *s <= LOCK_STATES) else { continue };
-        // SAFETY: as the game's key cloner calls it on a car it opened.
-        unsafe { set(lock, UNLOCKED, 0, 0) };
+        let Some(engine) = component(base + VEHICLE_KINDS, ENGINE_KIND, i, entity) else { continue };
+        let Some(flags) = read_u32(engine + ENGINE_FLAGS_AT).filter(|f| ENGINE_HELD.iter().any(|bit| f & (1 << bit) != 0)) else { continue };
+        if flags & ENGINE_GUARDED != 0 {
+            write(engine + 0x7d, &[1]);
+        }
+        write(engine + 0x80, &[1]);
+        write(engine + 0x84, &1u64.to_le_bytes());
+        for bit in ENGINE_HELD {
+            let Some(now) = read_u32(engine + ENGINE_FLAGS_AT).filter(|f| f & (1 << bit) != 0) else { continue };
+            write(engine + ENGINE_FLAGS_AT, &(now & !(1 << bit)).to_le_bytes());
+            let heard = read_u64(engine + 0x18).unwrap_or(0) | read_u64(engine + 0x28).unwrap_or(0);
+            if heard != 0
+                && let Some(tell) = read_u64(engine + 0x30).filter(|f| (base..base + IMAGE_MOST).contains(f))
+            {
+                // SAFETY: the engine's own listener, in the game's image, called as the game's cloner calls it.
+                let tell: unsafe extern "win64" fn(usize, u32) = unsafe { std::mem::transmute(tell) };
+                // SAFETY: as above.
+                unsafe { tell(engine + 0x18, bit) };
+            }
+        }
         if CLONER_SAID.fetch_add(1, Relaxed) < 40 {
-            crate::trainer_actions::jot(format_args!("key cloner: vehicle {i} unlocked, its lock was {state}"));
+            crate::trainer_actions::jot(format_args!("key cloner: vehicle {i} given its keys, its engine's flags were {flags:#x}"));
         }
     }
+}
+
+/// The component of `kind` of the record at `index`, by a type's description of its components (`kinds`),
+/// when it points back at `entity`.
+#[cfg(windows)]
+fn component(kinds: usize, kind: usize, index: usize, entity: usize) -> Option<usize> {
+    let each = read_u32(kinds + 0x14).filter(|n| *n <= 256)? as usize;
+    let (places, stores) = (read_u64(kinds + 0x20)?, read_u64(kinds + 0x30)?);
+    let mut place = [0u8; 2];
+    if !read(places + 2 * (index * each + kind), &mut place) || place == [0xff, 0xff] {
+        return None;
+    }
+    let at = read_u64(stores + kind * 16)? + u16::from_le_bytes(place) as usize * read_u64(stores + kind * 16 + 8)?;
+    (read_u64(at + 8)? & !0xf == entity).then_some(at)
+}
+
+#[cfg(windows)]
+fn write(address: usize, bytes: &[u8]) {
+    use windows_sys::Win32::System::{Diagnostics::Debug::WriteProcessMemory, Threading::GetCurrentProcess};
+    let mut put = 0usize;
+    // SAFETY: a write of our own process from a buffer of that size, to a component the caller found.
+    unsafe { WriteProcessMemory(GetCurrentProcess(), address as *const _, bytes.as_ptr().cast(), bytes.len(), &mut put) };
 }
 
 /// Everything the addons keep up turned off.
