@@ -2727,11 +2727,15 @@ impl Game {
         crate::trainer_addons::travel(self.ped().map(|ped| ped + ENTITY_POSITION_AT), self.base + PLAYER_WORLD_AT);
         {
             let mut guard = FALL_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((until, before)) = *guard
-                && std::time::Instant::now() >= until
-            {
-                INVULNERABLE.store(before, Relaxed);
-                *guard = None;
+            let now = std::time::Instant::now();
+            match *guard {
+                // Held over the place still: the fall has not begun.
+                Some((_, before)) if crate::trainer_addons::travelling() => *guard = Some((now + crate::trainer_addons::TRAVEL_GUARD, before)),
+                Some((until, before)) if now >= until => {
+                    INVULNERABLE.store(before, Relaxed);
+                    *guard = None;
+                }
+                _ => {}
             }
         }
         crate::trainer_addons::player_gravity(self.ped(), self.gravity_signed());

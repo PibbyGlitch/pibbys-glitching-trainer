@@ -27,6 +27,9 @@
 //! keeps) less its position; after that it is followed by what the game did to the position written last, for
 //! the copy is a frame late: read again while the origin moved, it sent the player on by the whole way once
 //! more each frame (the user, 2026-12-09: slung back and forth, and left above the airport).
+//! The origin comes to a place only once the game has brought that place in: at once 160 m away, not in 90
+//! frames 2.5 km or 3.8 km away (the trainer's log of the user's teleports, 2026-12-09). Let go before that
+//! 3.8 km away, the player was back where it started, so it is held until the origin has come, and then some.
 //!
 //! Key cloner (found 2026-12-09 on 1.0.2.1, from the routine the game runs when its own key cloner has
 //! opened a car, at image + 0x36f60c0, the one place the hash of `keycloner` is in its code): it sets the
@@ -138,10 +141,13 @@ pub fn player_gravity(ped: Option<usize>, gravity: Option<f32>) {
 /// The map's manager, and where it keeps the place in the world its cursor was last over.
 const MAP_MANAGER: usize = 0x74f_c260;
 const MAP_POINTED_AT: usize = 0x430;
-/// Frames the player is held over the place travelled to, and how far above the map's height (m).
+/// Frames the player is held over the place travelled to once the origin has come within [`TRAVEL_NEAR`] of
+/// it, the most frames it is waited for, and how far above the map's height (m) the player is held.
 const TRAVEL_FRAMES: u32 = 90;
+const TRAVEL_MOST: u32 = 1200;
+const TRAVEL_NEAR: f32 = 256.0;
 const TRAVEL_ABOVE: f32 = 80.0;
-/// How long the player is kept from harm after a teleport to the map: the hold and the fall.
+/// How long after it is let go the player is kept from harm: the fall.
 pub const TRAVEL_GUARD: std::time::Duration = std::time::Duration::from_secs(15);
 /// The step (m) the origin of positions moves by.
 const ORIGIN_STEP: f32 = 32.0;
@@ -163,8 +169,14 @@ pub fn travel_to_map(base: usize, player_vehicle: Option<usize>) -> Result<Strin
         return Err("open the map and point at a place first".into());
     }
     let to = [at[0], at[1], at[2] + TRAVEL_ABOVE];
-    *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, None, TRAVEL_FRAMES));
-    Ok(format!("teleporting above the map's cursor ({:.0}, {:.0}); you fall in unharmed", at[0], at[1]))
+    *TRAVEL.lock().unwrap_or_else(|e| e.into_inner()) = Some((to, None, TRAVEL_MOST));
+    Ok(format!("teleporting above the map's cursor ({:.0}, {:.0}): held while the place loads, then you fall in unharmed", at[0], at[1]))
+}
+
+/// Whether the player is being held over a place travelled to.
+#[cfg(windows)]
+pub fn travelling() -> bool {
+    TRAVEL.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
 /// Each frame, on the game's thread: the player's position written while a place is travelled to.
@@ -189,8 +201,11 @@ pub fn travel(position: Option<usize>, world: usize) {
             }
         },
     };
-    if last.is_none_or(|(before, _)| before != origin) {
-        crate::trainer_actions::jot(format_args!("map teleport: to {to:?}, origin {origin:?}, {left} frames left"));
+    // The place is in once the origin has come to it: the hold's last frames start then.
+    let near = (to[0] - origin[0]).abs() <= TRAVEL_NEAR && (to[1] - origin[1]).abs() <= TRAVEL_NEAR;
+    let left = if near { left.min(TRAVEL_FRAMES) } else { left };
+    if last.is_none_or(|(before, _)| before != origin) || left == 1 {
+        crate::trainer_actions::jot(format_args!("map teleport: to {to:?}, origin {origin:?}, near {near}, {left} frames left"));
     }
     let write = [0, 1, 2].map(|i| to[i] - origin[i]);
     write_vec(position, write);
