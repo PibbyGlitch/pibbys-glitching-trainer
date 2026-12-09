@@ -17,6 +17,15 @@ function Finish($text, $code) {
     exit $code
 }
 
+# What building larp needs that this PC does not have: a line each, with where to get it.
+function Missing {
+    $cargo = (Get-Command cargo -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $env:USERPROFILE '.cargo\bin\cargo.exe'))
+    if (-not $cargo) { '  Rust: https://rustup.rs (run rustup-init.exe, press Enter for the defaults)' }
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $tools = if (Test-Path $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath }
+    if (-not $tools) { '  Visual Studio C++ build tools: https://aka.ms/vs/17/release/vs_BuildTools.exe (tick "Desktop development with C++")' }
+}
+
 function Hooked {
     Get-Content $patch | Where-Object { $_ -match '^diff --git a/(\S+) ' } | ForEach-Object { $Matches[1] }
 }
@@ -145,6 +154,9 @@ function GetRuntime {
     }
 }
 
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    Finish 'Git is not installed. Get it from https://git-scm.com/download/win (the defaults are fine), then open a new window and run this again.' 1
+}
 if (-not (Test-Path "$Larp\crates\larp-loader")) {
     Finish "$Larp is not larp's source code. The trainer is built into larp, so it needs a git clone of larp, not a downloaded release: git clone https://github.com/larpcity/larp Larp, then put this folder in it as Larp\trainer." 1
 }
@@ -153,6 +165,10 @@ $Larp = (Resolve-Path $Larp).Path
 switch ($Do) {
     'install' {
         Install
+        $missing = @(Missing)
+        if ($missing.Count -gt 0) {
+            Finish ("Trainer installed in $Larp, but this PC cannot build it yet. Install:`n" + ($missing -join "`n") + "`nThen open a new window and run Build.cmd there.") 1
+        }
         Finish "Trainer installed in $Larp. Run Build.cmd there, then Play-Test.cmd." 0
     }
     'update-trainer' {

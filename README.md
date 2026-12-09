@@ -32,7 +32,9 @@ larp keeps saves, settings, caches and logs in its own folder,
    git clone https://github.com/larpcity/larp Larp
    git clone https://github.com/PibbyGlitch/pibbys-glitching-trainer Larp\trainer
    ```
-2. Install Rust from https://rustup.rs (larp picks its own version).
+2. Install Rust from https://rustup.rs (larp picks its own version) and the
+   Visual Studio C++ build tools ("Desktop development with C++"), which
+   Rust's installer offers. Install.cmd and Build.cmd say if either is missing.
 3. Run `Larp\trainer\Install.cmd`. It finds the game: next to the `Larp`
    folder, else a `*CYBERLEEK*` folder on any drive, else it asks for the
    folder. It is kept in `Larp\game-dir.txt` (Play-Test.cmd sets

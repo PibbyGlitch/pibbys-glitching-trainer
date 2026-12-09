@@ -52,6 +52,17 @@ if (-not $isDemo -and -not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     }
     $env:PATH = "$(Split-Path $cargo);$env:PATH"
 }
+if (-not $isDemo) {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $tools = if (Test-Path $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath }
+    if (-not $tools) {
+        Say "  ${RED}The Visual Studio C++ build tools are not installed.$R0 Rust needs them to build."
+        Say ''
+        Say '  1. Get them from https://aka.ms/vs/17/release/vs_BuildTools.exe and tick "Desktop development with C++".'
+        Say '  2. Close this window and run Build.cmd again.'
+        Quit 1
+    }
+}
 
 # Only the larp.exe this build writes is locked; one running from elsewhere does not matter.
 if (-not $isDemo) {
