@@ -36,11 +36,17 @@ larp keeps saves, settings, caches and logs in its own folder,
    folder, else a `*CYBERLEEK*` folder on any drive, else it asks for the
    folder. It is kept in `Larp\game-dir.txt` (Play-Test.cmd sets
    `LARP_GAME_DIR` from it); delete that file to search again.
+   It also downloads, once, what `larp.exe` needs beside it: Microsoft's
+   D3D12 runtime (nuget.org, 35 MB) into `Larp\D3D12`, and NVIDIA's DLSS and
+   frame generation (github.com/NVIDIA/DLSS, 63 MB) into `Larp\dlss`. Each
+   file is kept only if Microsoft or NVIDIA signed it. Play-Test.cmd copies
+   them beside `larp.exe`.
 4. Run `Larp\Build.cmd` (the first build takes about 10 minutes).
-5. Put the `D3D12` folder (`D3D12Core.dll`, `d3d12SDKLayers.dll`) and the
-   `dlss` folder (`nvngx_dlss.dll`) in `Larp`, from a larp release or a
-   friend. Play-Test.cmd copies them beside `larp.exe`.
-6. Run `Larp\Play-Test.cmd`.
+5. Run `Larp\Play-Test.cmd`.
+
+For Steam (Steam Input, a Steam controller): Build.cmd also makes
+`Larp\Play-Test.exe`, which starts Play-Test.cmd. In Steam, Add a Game, Add a
+Non-Steam Game, Browse, pick `Larp\Play-Test.exe`, then start it from Steam.
 
 larp's git never sees the trainer: `Install.cmd` lists the `trainer` folder and
 the files it adds in larp's `.git\info\exclude`, which is never committed.

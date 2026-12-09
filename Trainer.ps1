@@ -43,7 +43,7 @@ function Unchanged {
 function Hide {
     $exclude = "$Larp\.git\info\exclude"
     $have = if (Test-Path $exclude) { Get-Content $exclude } else { @() }
-    $want = @(('/' + (Split-Path $PSScriptRoot -Leaf) + '/'), '/game-dir.txt', '/D3D12/', '/dlss/') + (Ours | ForEach-Object { '/' + ($_ -replace '\\', '/') })
+    $want = @(('/' + (Split-Path $PSScriptRoot -Leaf) + '/'), '/game-dir.txt', '/D3D12/', '/dlss/', '/Play-Test.exe') + (Ours | ForEach-Object { '/' + ($_ -replace '\\', '/') })
     $missing = $want | Where-Object { $have -notcontains $_ }
     if ($missing) { Add-Content $exclude $missing }
 }
@@ -98,6 +98,50 @@ function Install {
         $to = Join-Path $Larp $rel
         New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
         Copy-Item "$files\$rel" $to -Force
+    }
+    GetRuntime
+}
+
+# Throws, and deletes $file, unless $signer signed it.
+function Signed($file, $signer) {
+    $sig = Get-AuthenticodeSignature $file
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch $signer) {
+        Remove-Item $file
+        throw "$(Split-Path $file -Leaf) is not signed by $signer"
+    }
+}
+
+# What larp.exe needs beside it, downloaded once into larp's D3D12\ and dlss\ (Play-Test.cmd copies them over):
+# Microsoft's D3D12 runtime 1.620.2, the version larp asks for, from nuget.org, and NVIDIA's DLSS and DLSS frame
+# generation from github.com/NVIDIA/DLSS.
+function GetRuntime {
+    $ProgressPreference = 'SilentlyContinue'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    if (-not (Test-Path "$Larp\D3D12\D3D12Core.dll")) {
+        Write-Host "Downloading Microsoft's D3D12 runtime 1.620.2 from nuget.org (35 MB)..."
+        try {
+            $pkg = Join-Path $env:TEMP 'microsoft.direct3d.d3d12.1.620.2.zip'
+            Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg' -OutFile $pkg -UseBasicParsing
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = [IO.Compression.ZipFile]::OpenRead($pkg)
+            New-Item -ItemType Directory -Force "$Larp\D3D12" | Out-Null
+            foreach ($entry in $zip.Entries | Where-Object { $_.FullName -match '^build/native/bin/x64/(D3D12Core|d3d12SDKLayers)\.dll$' }) {
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, "$Larp\D3D12\$($entry.Name)", $true)
+            }
+            $zip.Dispose()
+            Remove-Item $pkg
+            Signed "$Larp\D3D12\D3D12Core.dll" 'Microsoft'
+        } catch { Write-Host "  Could not get it ($($_.Exception.Message)). Put the D3D12 folder in $Larp yourself." }
+    }
+    foreach ($dll in 'nvngx_dlss.dll', 'nvngx_dlssg.dll') {
+        $to = "$Larp\dlss\$dll"
+        if (Test-Path $to) { continue }
+        Write-Host "Downloading NVIDIA's $dll from github.com/NVIDIA/DLSS..."
+        try {
+            New-Item -ItemType Directory -Force "$Larp\dlss" | Out-Null
+            Invoke-WebRequest "https://raw.githubusercontent.com/NVIDIA/DLSS/main/lib/Windows_x86_64/rel/$dll" -OutFile $to -UseBasicParsing
+            Signed $to 'NVIDIA'
+        } catch { Remove-Item $to -ErrorAction SilentlyContinue; Write-Host "  Could not get it ($($_.Exception.Message)). The game runs without it." }
     }
 }
 

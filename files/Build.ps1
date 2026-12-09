@@ -218,5 +218,14 @@ if ($isDemo) {
     if ($compiled -eq 0) { Say "  ${GREY}Already up to date.$R0" }
     $f = Get-Item $exe
     Say ("  $exe " + ('({0:0.0} MB)' -f ($f.Length / 1MB)))
+    $launcher = Join-Path $root 'trainer\steam-launcher.rs'
+    if (Test-Path $launcher) {
+        Push-Location $root
+        & rustc --edition 2024 -O -C strip=symbols -o (Join-Path $root 'Play-Test.exe') $launcher
+        $built = $LASTEXITCODE -eq 0
+        Pop-Location
+        if ($built) { Say "  ${GREY}Play-Test.exe (for Steam) is beside Play-Test.cmd.$R0" }
+        else { Say "  ${YELLOW}Play-Test.exe (for Steam) did not build; Play-Test.cmd still works.$R0" }
+    }
 }
 Quit 0
