@@ -409,6 +409,7 @@ const PAGES: &[(&str, &[Line])] = &[
         "Chaos",
         &[
             Line::Slider("Gravity", Slider::Gravity),
+            Line::Do("Gravity back to 9.8", Ask::Gravity(GRAVITY_NORMAL)),
             Line::Do("Nearby peds brawl (test)", Ask::Brawl),
         ],
     ),
@@ -1287,7 +1288,13 @@ impl Trainer {
                 },
                 VK_RETURN => match line {
                     Line::Page(_, to) => self.enter(to),
-                    Line::Do(_, ask) => Self::ask(ask),
+                    Line::Do(_, ask) => {
+                        if let Ask::Gravity(tenths) = ask {
+                            self.gravity = tenths;
+                            self.gravity_typing = None;
+                        }
+                        Self::ask(ask);
+                    }
                     Line::Slider(_, s) => self.slide(s, 0),
                     Line::Toggle(_, f) => self.toggle(f),
                     Line::Show(..) => {}
