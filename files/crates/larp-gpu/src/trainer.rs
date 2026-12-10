@@ -149,7 +149,6 @@ enum Flag {
     Invulnerable,
     InfiniteAmmo,
     InfiniteStamina,
-    InfiniteFocus,
     KeyCloner,
     VehicleInvulnerable,
     ClockPaused,
@@ -297,13 +296,12 @@ fn gravity_typed(typed: &str) -> Option<i32> {
 }
 
 /// The toggles kept on from one start to the next, as the toggles file names them.
-const KEPT: [(&str, Flag); 6] = [
+const KEPT: [(&str, Flag); 5] = [
     ("invulnerable", Flag::Invulnerable),
     ("never wanted", Flag::NeverWanted),
     ("indestructible vehicle", Flag::VehicleInvulnerable),
     ("infinite ammo", Flag::InfiniteAmmo),
     ("infinite stamina", Flag::InfiniteStamina),
-    ("infinite focus", Flag::InfiniteFocus),
 ];
 const TOGGLES_FILE: &str = "trainer-toggles.txt";
 const HINTS: &str = "\u{2191}\u{2193} pick   \u{2190}\u{2192} change   Enter do   Bksp back";
@@ -404,7 +402,6 @@ const PAGES: &[(&str, &[Line])] = &[
             Line::Do("Heal and armour", Ask::Heal),
             Line::Toggle("Invulnerable", Flag::Invulnerable),
             Line::Toggle("Infinite stamina", Flag::InfiniteStamina),
-            Line::Toggle("Infinite focus", Flag::InfiniteFocus),
             Line::Slider("Cash", Slider::Cash),
             Line::Slider("Bank", Slider::Bank),
         ],
@@ -860,7 +857,6 @@ struct Trainer {
     never_wanted: bool,
     infinite_ammo: bool,
     infinite_stamina: bool,
-    infinite_focus: bool,
     key_cloner: bool,
     invulnerable: bool,
     vehicle_invulnerable: bool,
@@ -908,7 +904,6 @@ impl Trainer {
             never_wanted: false,
             infinite_ammo: false,
             infinite_stamina: false,
-            infinite_focus: false,
             key_cloner: false,
             invulnerable: false,
             vehicle_invulnerable: false,
@@ -954,7 +949,6 @@ impl Trainer {
             Flag::Invulnerable => self.invulnerable,
             Flag::InfiniteAmmo => self.infinite_ammo,
             Flag::InfiniteStamina => self.infinite_stamina,
-            Flag::InfiniteFocus => self.infinite_focus,
             Flag::KeyCloner => self.key_cloner,
             Flag::VehicleInvulnerable => self.vehicle_invulnerable,
             Flag::ClockPaused => self.clock_paused,
@@ -982,10 +976,6 @@ impl Trainer {
             Flag::InfiniteStamina => {
                 self.infinite_stamina = !self.infinite_stamina;
                 Self::ask(Ask::InfiniteStamina(self.infinite_stamina));
-            }
-            Flag::InfiniteFocus => {
-                self.infinite_focus = !self.infinite_focus;
-                Self::ask(Ask::InfiniteFocus(self.infinite_focus));
             }
             Flag::KeyCloner => {
                 self.key_cloner = !self.key_cloner;
