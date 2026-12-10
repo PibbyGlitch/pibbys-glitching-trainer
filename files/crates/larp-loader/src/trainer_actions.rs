@@ -448,6 +448,8 @@ pub enum Action {
     Invulnerable(bool),
     /// Shots taken from neither the clip nor the ammo left while on, for every ped.
     InfiniteAmmo(bool),
+    /// The player's stamina kept full while on.
+    InfiniteStamina(bool),
     /// The locked cars near the player unlocked while on, as the game's key cloner opens one.
     KeyCloner(bool),
     /// One of the title's nine vehicle cheats (0 to 8), in front of the player.
@@ -628,6 +630,7 @@ static PLAYER_HEALTH: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomic
 static HEALTH_UPDATE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static HEALTH_REFILL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static NEVER_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static INFINITE_STAMINA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The console layer tells the title it can reach the internet: the menu does nothing (single player only).
 static ONLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
@@ -1259,6 +1262,14 @@ impl Game {
     fn ped(&self) -> Option<usize> {
         let ped = read_u64(self.at(Site::PlayerPed)?)? as usize;
         (ped > 0x10000).then_some(ped)
+    }
+
+    /// Where the player's stamina is and the most it holds, when both read as a meter does.
+    fn stamina(&self) -> Option<(usize, f32)> {
+        let part = component(self.base, read_u32(self.ped()? + 0x9c)?, STAMINA_COMPONENT)?;
+        let most = read_u32(part + STAMINA_MOST_AT).map(f32::from_bits)?;
+        let now = read_u32(part + STAMINA_AT).map(f32::from_bits)?;
+        (most > 1.0 && most < 10_000.0 && now >= 0.0 && now <= most).then_some((part + STAMINA_AT, most))
     }
 
     /// Hour, minute, second.
@@ -2379,6 +2390,11 @@ impl Game {
                 unsafe { infinite_ammo(at, on) }?;
                 Ok(if on { "infinite ammo: on" } else { "infinite ammo: off" }.into())
             }
+            Action::InfiniteStamina(on) => {
+                self.stamina().ok_or("the player's stamina was not found")?;
+                INFINITE_STAMINA.store(on, Relaxed);
+                Ok(if on { "infinite stamina: on" } else { "infinite stamina: off" }.into())
+            }
             Action::VehicleInvulnerable(on) => {
                 self.function(VEHICLE_REPAIR).ok_or("not found in this game build")?;
                 VEHICLE_INVULNERABLE.store(on, Relaxed);
@@ -2756,6 +2772,12 @@ impl Game {
             // SAFETY: forwarded from this function's contract.
             unsafe { self.note_health() };
         }
+        if INFINITE_STAMINA.load(Relaxed)
+            && let Some((at, most)) = self.stamina()
+        {
+            // SAFETY: the player's stamina, a float just read at this address.
+            unsafe { (at as *mut f32).write_unaligned(most) };
+        }
         // A vehicle whose model is loading.
         // SAFETY: forwarded from this function's contract.
         unsafe { self.vehicle_wait() };
@@ -2920,6 +2942,7 @@ fn refused(asked: &[Action]) -> bool {
     EXPLOSIVE_ROUNDS.store(-1, Relaxed);
     IMPACTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     NEVER_WANTED.store(false, Relaxed);
+    INFINITE_STAMINA.store(false, Relaxed);
     INVULNERABLE.store(false, Relaxed);
     PLAYER_HEALTH.store(0, Relaxed);
     VEHICLE_INVULNERABLE.store(false, Relaxed);
@@ -2946,6 +2969,7 @@ fn work_waits(frame: u64) -> bool {
         || GUN_TO_CARRY.try_lock().is_ok_and(|g| g.is_some())
         || (frame.is_multiple_of(30) && GRAVITY_KEPT.load(Relaxed) != i32::MIN)
         || INVULNERABLE.load(Relaxed)
+        || INFINITE_STAMINA.load(Relaxed)
         || VEHICLE_INVULNERABLE.load(Relaxed)
         || (frame.is_multiple_of(30) && NEVER_WANTED.load(Relaxed))
         || IMPACTS.try_lock().is_ok_and(|i| !i.is_empty())
@@ -4424,6 +4448,11 @@ const STACK_DEFINITION_AT: usize = 0x38;
 /// The ped's item component (`0x50ab0f0`), whose `[+0x18] -> [+0x10]` is the map of its items by key: `+0x60`
 /// its group count, `+0x68` its groups, each 16 control bytes and 16 slots of `{key, key, item}`.
 const ITEMS_COMPONENT: (u32, usize, usize, usize, usize, usize, usize) = (0x6_0000, 0xabb_eecc, 0xabb_eed8, 0x26, 0xabb_eee8, 0x260, 0x268);
+/// The ped's stamina component (found 2026-12-10 by recording the player sprinting: it fell from 68 to 43
+/// and came back): `+0x50` the most it holds, `+0x58` what is left.
+const STAMINA_COMPONENT: (u32, usize, usize, usize, usize, usize, usize) = (0x6_0000, 0xabb_eecc, 0xabb_eed8, 0x44, 0xabb_eee8, 0x440, 0x448);
+const STAMINA_MOST_AT: usize = 0x50;
+const STAMINA_AT: usize = 0x58;
 const ITEM_GROUP_BYTES: usize = 0x190;
 /// The item table: `[image + this]`, `+0x58` rows of 0x68 bytes sorted by their `u32` key, `+0x60` their count
 /// (a u16); lookup 0xb1ed80.
