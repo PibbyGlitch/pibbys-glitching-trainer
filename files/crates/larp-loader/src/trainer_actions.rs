@@ -2844,8 +2844,11 @@ impl Game {
         if INFINITE_STAMINA.load(Relaxed)
             && let Some((at, most)) = self.stamina()
         {
-            // SAFETY: the player's stamina, a float just read at this address.
-            unsafe { (at as *mut f32).write_unaligned(most) };
+            // SAFETY: the player's stamina and what was spent of it, floats of the component just read.
+            unsafe {
+                (at as *mut f32).write_unaligned(most);
+                ((at - STAMINA_AT + STAMINA_SPENT_AT) as *mut f32).write_unaligned(0.0);
+            }
         }
         if INFINITE_FOCUS.load(Relaxed)
             && let Some((at, most)) = self.focus()
@@ -4526,9 +4529,12 @@ const STACK_DEFINITION_AT: usize = 0x38;
 /// its group count, `+0x68` its groups, each 16 control bytes and 16 slots of `{key, key, item}`.
 const ITEMS_COMPONENT: (u32, usize, usize, usize, usize, usize, usize) = (0x6_0000, 0xabb_eecc, 0xabb_eed8, 0x26, 0xabb_eee8, 0x260, 0x268);
 /// The ped's stamina component (found 2026-12-10 by recording the player sprinting: it fell from 68 to 43
-/// and came back): `+0x50` the most it holds, `+0x58` what is left.
+/// and came back): `+0x50` the most it holds, `+0x58` what is left, `+0x98` what was spent. The game writes
+/// what is left each frame as the most less what was spent (2026-12-10: with only what is left kept full it
+/// wrote 12.98 over it, 55.02 spent of 68), so both are set.
 const STAMINA_COMPONENT: (u32, usize, usize, usize, usize, usize, usize) = (0x6_0000, 0xabb_eecc, 0xabb_eed8, 0x44, 0xabb_eee8, 0x440, 0x448);
 const STAMINA_MOST_AT: usize = 0x50;
+const STAMINA_SPENT_AT: usize = 0x98;
 /// The ped component whose `+0x70` points at the player's focus meter (found 2026-12-10 by comparing the
 /// game's memory with focus full, empty, full and empty: 20 when full, climbing back at about 0.2 a
 /// second). The meter: `+0x18` its own address, `+0x44` the most it holds, `+0x48` what is left.
