@@ -34,7 +34,6 @@ pub enum Ask {
     InfiniteFocus(bool),
     /// The locked cars near the player unlocked while on.
     KeyCloner(bool),
-    Vehicle(u32),
     /// A vehicle model by its place in the game's list.
     Model(u32),
     RandomVehicle,
@@ -46,9 +45,6 @@ pub enum Ask {
     Weather(usize),
     WeatherFreeze,
     WeatherFree,
-    SavePosition,
-    TeleportSaved,
-    TeleportForward(i32),
     TeleportMap,
     /// Whether a changed gravity pulls on the player too.
     GravityOnPlayer(bool),
@@ -69,8 +65,6 @@ pub enum Ask {
     AddCash(i32),
     /// The gun at this place in [`Status::guns`] given now, bought from nowhere.
     GiveGun(u32),
-    /// The driving boost's level, 0 for off (a Trainer addon).
-    DriveBoost(i32),
     /// A change of clothes (a Trainer addon): 0 strip, 1 wear the item of [`Status::outfits`] given, 2 the
     /// clothes from before; 3 to 5 the same for the peds nearby, 6 animal suits for them, 7 a report.
     Clothes(u32, u32),
@@ -171,7 +165,6 @@ enum Slider {
     Gravity,
     /// The type of explosion explosive rounds set off.
     Explosion,
-    DriveBoost,
 }
 
 /// A list the menu opens to pick from: every item, scrolled, and narrowed by what is typed.
@@ -236,9 +229,8 @@ const TELEPORT: usize = 5;
 const WORLD: usize = 6;
 const CHAOS: usize = 7;
 const INFO: usize = 8;
-const CHEAT_VEHICLES: usize = 9;
-const CLOTHING: usize = 10;
-const VEHICLE_TYPES: usize = 11;
+const CLOTHING: usize = 9;
+const VEHICLE_TYPES: usize = 10;
 
 /// The groups the vehicles are listed in, as the game's type and class of each sorts them.
 const VEHICLE_GROUPS: [&str; 10] = [
@@ -292,8 +284,6 @@ const KEPT: [(&str, Flag); 6] = [
     ("infinite stamina", Flag::InfiniteStamina),
     ("infinite focus", Flag::InfiniteFocus),
 ];
-/// The driving boost's levels, as `larp_loader::trainer_addons` has them.
-const DRIVE_BOOST_LEVELS: i32 = 5;
 const TOGGLES_FILE: &str = "trainer-toggles.txt";
 const HINTS: &str = "\u{2191}\u{2193} pick   \u{2190}\u{2192} change   Enter do   Bksp back";
 
@@ -422,22 +412,16 @@ const PAGES: &[(&str, &[Line])] = &[
             Line::Pick("Find a vehicle", Pick::Vehicles),
             Line::Page("Vehicles by type", VEHICLE_TYPES),
             Line::Do("Random vehicle", Ask::RandomVehicle),
-            Line::Page("Cheat vehicles", CHEAT_VEHICLES),
             Line::Do("Repair vehicle", Ask::RepairVehicle),
             Line::Toggle("Indestructible vehicle", Flag::VehicleInvulnerable),
             Line::Toggle("Key cloner: unlock nearby", Flag::KeyCloner),
-            Line::Slider("Driving boost (WIP)", Slider::DriveBoost),
             Line::Show("Last spawned", Readout::LastVehicle),
         ],
     ),
     (
         "Teleport",
         &[
-            Line::Do("Save position", Ask::SavePosition),
-            Line::Do("Back to saved position", Ask::TeleportSaved),
             Line::Do("To map cursor or marker", Ask::TeleportMap),
-            Line::Do("10 m ahead", Ask::TeleportForward(10)),
-            Line::Do("50 m ahead", Ask::TeleportForward(50)),
         ],
     ),
     (
@@ -474,20 +458,6 @@ const PAGES: &[(&str, &[Line])] = &[
             Line::Show("Wanted level", Readout::Wanted),
             Line::Pick("Live details", Pick::Details),
             Line::Do("Write a full report", Ask::Report),
-        ],
-    ),
-    (
-        "Cheat vehicles",
-        &[
-            Line::Do("Vehicle 1", Ask::Vehicle(0)),
-            Line::Do("Vehicle 2", Ask::Vehicle(1)),
-            Line::Do("Vehicle 3", Ask::Vehicle(2)),
-            Line::Do("Vehicle 4", Ask::Vehicle(3)),
-            Line::Do("Vehicle 5", Ask::Vehicle(4)),
-            Line::Do("Vehicle 6", Ask::Vehicle(5)),
-            Line::Do("Vehicle 7", Ask::Vehicle(6)),
-            Line::Do("Vehicle 8", Ask::Vehicle(7)),
-            Line::Do("Vehicle 9", Ask::Vehicle(8)),
         ],
     ),
     (
@@ -894,7 +864,6 @@ struct Trainer {
     gravity_typing: Option<String>,
     /// The explosion type picked, in the game's own numbering.
     explosion: i32,
-    drive_boost: i32,
     /// The list open over the page, if one is.
     picking: Option<Picking>,
     /// The toggles kept from last time were asked for.
@@ -935,7 +904,6 @@ impl Trainer {
             gravity: GRAVITY_NORMAL,
             gravity_typing: None,
             explosion: 0,
-            drive_boost: 0,
             picking: None,
             restored: false,
             said: (String::new(), None),
@@ -1072,8 +1040,6 @@ impl Trainer {
                 None => format!("{:.1} m/s2", f64::from(self.gravity) / 10.0),
             },
             Slider::Explosion => format!("type {}", self.explosion),
-            Slider::DriveBoost if self.drive_boost == 0 => "off".to_owned(),
-            Slider::DriveBoost => format!("{} of {DRIVE_BOOST_LEVELS}", self.drive_boost),
         }
     }
 
@@ -1304,10 +1270,6 @@ impl Trainer {
                         Self::ask(Ask::ExplosiveRounds(self.explosion));
                     }
                 }
-            }
-            Slider::DriveBoost => {
-                self.drive_boost = (self.drive_boost + by.signum()).clamp(0, DRIVE_BOOST_LEVELS);
-                Self::ask(Ask::DriveBoost(self.drive_boost));
             }
         }
     }
