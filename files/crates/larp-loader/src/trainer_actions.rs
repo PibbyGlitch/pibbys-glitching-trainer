@@ -508,8 +508,10 @@ pub enum Action {
     DriveBoost(i32),
     /// A change of clothes (a Trainer addon): what to do, and the item of [`Info::outfits`] it is for.
     Clothes(u32, u32),
-    /// This many dollars added to the player's cash.
-    AddCash(i32),
+    /// The player's cash on hand made this many dollars.
+    SetCash(u64),
+    /// The bank balance made this many dollars.
+    SetBank(u64),
     /// The gun at this place in [`Info::guns`] bought from nowhere: the purchase a gun shop starts, made from
     /// The trainer's own data for a gun the shop sells ([`GIVE_OFFER`]) and run through a basket on the player's own
     /// purchase manager as the shop's script does, with [`PURCHASE_AS`] set so its grant is the gun asked for
@@ -580,6 +582,9 @@ pub struct Info {
     pub clock: Option<(i32, i32)>,
     pub weather: Option<String>,
     pub wanted: Option<i32>,
+    /// The player's cash on hand and the bank balance, in dollars.
+    pub cash: Option<u64>,
+    pub bank: Option<u64>,
     /// The game's vehicles by name (empty when the game has none for one), once they were listed;
     /// [`Action::Model`] counts in this order.
     pub vehicles: Vec<String>,
@@ -1009,57 +1014,81 @@ const PLAYER_WORLD_AT: usize = 0x744_6540;
 /// The function's own first bytes read a global by `rip`, so the call is hooked rather than its entry.
 const IMPACT_RECORD_CALL: usize = 0x251_8e28;
 const IMPACT_RECORD: usize = 0x1f8_2e00;
-/// Cash is an item stack in the inventories (2026-12-08, found by scanning for the amount shown and written
-/// once to check: the HUD and the shop both took it): 0x48 bytes, `{count u64, key {1 << 63, id}, ?, type info,
-/// type hash u32, the stack's object (vtable +0x63968e0), ?, flags}`, cash's type hash 0xf8248dc6. Two were
-/// found, 4905 (the player's, its flags 0x100001) and 19821 (flags 0x100000, likely the other character's).
+/// Money is item stacks (2026-12-08, found by scanning for the amount shown and written once to check: the
+/// HUD and the shop both took it; the tree they are in read 2026-12-10). An item is `{vtable, the items in
+/// it, u16 how many, u16 room, u32, count u64, key {1 << 63, id}, the item it is in, type info, type hash
+/// u32}`. The save's root item holds each character and the purses they share; a purse holds pockets and a
+/// pocket holds the stacks. Cash on hand is the cash in the purses of the player's character. The bank is
+/// the two types below in the root's purses, counted together: a stack of 320,995 of the first and 666 of
+/// the second, 1,500,000 in all but one, were $998,820,995 on the HUD.
 const CASH_TYPE: u32 = 0xf824_8dc6;
-const STACK_VTABLE: usize = 0x639_68e0;
+const BANK_TYPES: [u32; 2] = [0x9e5f_7b71, 0x33af_f5cf];
+const PURSE_TYPE: u32 = 0xc83a_e766;
 const STACK_KEY_HIGH: u64 = 1 << 63;
-/// The most cash [`Action::AddCash`] leaves.
-const CASH_MOST: u64 = 999_999_999;
-/// The player's cash stack, once found: checked again before each use.
-static CASH_AT: AtomicUsize = AtomicUsize::new(0);
+const ITEM_KIDS_AT: usize = 8;
+const ITEM_COUNT_AT: usize = 0x18;
+const ITEM_KEY_AT: usize = 0x20;
+const ITEM_IN_AT: usize = 0x30;
+const ITEM_TYPE_AT: usize = 0x40;
+/// The most money [`Action::SetCash`] and [`Action::SetBank`] leave.
+const MONEY_MOST: u64 = 999_999_999;
 
-/// Whether `at` is a cash stack: its key, type hash and object's vtable.
+/// An item's type and the items in it: nothing for what is not an item.
 #[cfg(windows)]
-fn cash_stack(base: usize, at: usize) -> bool {
-    read_u64(at + 8) == Some(STACK_KEY_HIGH)
-        && read_u32(at + 0x28) == Some(CASH_TYPE)
-        && read_u64(at + 0x30).map(|v| v as usize) == Some(base + STACK_VTABLE)
+fn item(at: usize) -> Option<(u32, Vec<usize>)> {
+    if read_u64(at + ITEM_KEY_AT)? != STACK_KEY_HIGH {
+        return None;
+    }
+    let kind = read_u32(at + ITEM_TYPE_AT)?;
+    let many = read_u32(at + ITEM_KIDS_AT + 8)? as usize & 0xffff;
+    let mut bytes = vec![0u8; 8 * many];
+    if many > 0 && !read(read_u64(at + ITEM_KIDS_AT)? as usize, &mut bytes) {
+        return None;
+    }
+    Some((kind, bytes.chunks_exact(8).map(|b| u64::from_le_bytes(b.try_into().unwrap_or_default()) as usize).collect()))
 }
 
-/// Every cash stack in the title's memory (`0x1_0000_0000` to `0x4_0000_0000`, its heaps), with its flags
-/// word (`+0x40`). Committed read-write pages only, read in place.
+/// Where the counts of the stacks of these types are, in the purses of `owner`.
 #[cfg(windows)]
-fn cash_stacks(base: usize) -> Vec<(usize, u64)> {
-    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery};
-    let vtable = (base + STACK_VTABLE) as u64;
+fn purse_stacks(owner: usize, kinds: &[u32]) -> Vec<usize> {
+    let inside = |at| item(at).map(|(_, items)| items).unwrap_or_default();
     let mut found = Vec::new();
-    let mut at = 0x1_0000_0000usize;
-    while at < 0x4_0000_0000 {
-        // SAFETY: plain data VirtualQuery fills.
-        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-        // SAFETY: a query of our own address space into room of ours.
-        if unsafe { VirtualQuery(at as *const _, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
-            break;
-        }
-        let (start, size) = (info.BaseAddress as usize, info.RegionSize);
-        if info.State == MEM_COMMIT && info.Protect == PAGE_READWRITE && size >= 0x48 {
-            // SAFETY: a committed read-write region of this process, whole qwords of it.
-            let words = unsafe { std::slice::from_raw_parts(start as *const u64, size / 8) };
-            for i in 0..words.len().saturating_sub(9) {
-                if words[i + 6] == vtable && words[i + 1] == STACK_KEY_HIGH && words[i + 5] as u32 == CASH_TYPE {
-                    found.push((start + 8 * i, words[i + 8]));
+    for purse in inside(owner) {
+        let Some((PURSE_TYPE, pockets)) = item(purse) else { continue };
+        for pocket in pockets {
+            for stack in inside(pocket) {
+                if item(stack).is_some_and(|(kind, _)| kinds.contains(&kind)) {
+                    found.push(stack + ITEM_COUNT_AT);
                 }
             }
         }
-        at = start + size.max(0x1000);
     }
     found
 }
+
+/// The stacks at `counts` made to hold `want` dollars between them, and what they hold after. Each keeps a
+/// dollar at least (a stack of none was never seen); those after the first keep what they have while it
+/// fits, and the first takes the rest.
 #[cfg(windows)]
-use std::sync::atomic::AtomicUsize;
+fn set_money(counts: &[usize], want: u64) -> u64 {
+    let many = counts.len() as u64;
+    let want = want.min(MONEY_MOST).max(many);
+    let mut spare = want - many;
+    for (i, &at) in counts.iter().enumerate().rev() {
+        let keep = if i == 0 { spare } else { read_u64(at).unwrap_or(1).saturating_sub(1).min(spare) };
+        spare -= keep;
+        // SAFETY: the count of a money stack of the game's, found by its key and type just now: a plain u64,
+        // written on the game's own thread.
+        unsafe { (at as *mut u64).write(1 + keep) };
+    }
+    want
+}
+
+/// What the stacks at `counts` hold together: nothing when there are none.
+#[cfg(windows)]
+fn money_held(counts: &[usize]) -> Option<u64> {
+    (!counts.is_empty()).then(|| counts.iter().filter_map(|&at| read_u64(at)).sum())
+}
 
 /// The explosion type [`Action::ExplosiveRounds`] sets off where the player's bullets land; below 0, none.
 static EXPLOSIVE_ROUNDS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
@@ -1288,6 +1317,31 @@ impl Game {
     }
 
     /// Hour, minute, second.
+    /// Where the counts of the player's cash stacks are, and of the bank's.
+    fn money(&self) -> (Vec<usize>, Vec<usize>) {
+        let owners = || {
+            let items = component(self.base, read_u32(self.ped()? + 0x9c)?, ITEMS_COMPONENT)?;
+            let manager = read_u64(items + 0x18)? as usize;
+            if read_u64(manager)? as usize != self.base + MANAGER_VTABLE {
+                return None;
+            }
+            // What the player buys goes into an item of their character's, and the character is in the root.
+            let mut character = read_u64(manager + MANAGER_CONTAINER_AT)? as usize;
+            let mut root = read_u64(character + ITEM_IN_AT)? as usize;
+            for _ in 0..8 {
+                match read_u64(root + ITEM_IN_AT)? as usize {
+                    0 => return Some((character, root)),
+                    above => (character, root) = (root, above),
+                }
+            }
+            None
+        };
+        match owners() {
+            Some((character, root)) => (purse_stacks(character, &[CASH_TYPE]), purse_stacks(root, &BANK_TYPES)),
+            None => Default::default(),
+        }
+    }
+
     fn clock(&self) -> Option<(i32, i32, i32)> {
         let at = self.at(Site::ClockTime)?;
         let n = |i: usize| read_u32(at + i * 4).map(|v| v as i32);
@@ -1524,8 +1578,11 @@ impl Game {
         let vehicles = self.ped().map(|_| unsafe { self.vehicles() }).unwrap_or_default();
         // SAFETY: forwarded from this function's contract.
         let weapons = self.ped().map(|_| unsafe { self.weapons() }).unwrap_or_default();
+        let (cash, bank) = self.money();
         Info {
             position: self.position(),
+            cash: money_held(&cash),
+            bank: money_held(&bank),
             clock: self.clock().map(|(h, m, _)| (h, m)),
             weather,
             // SAFETY: forwarded from this function's contract.
@@ -2555,27 +2612,19 @@ impl Game {
                 IMPACTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 Ok(if kind < 0 { "explosive rounds off".into() } else { format!("explosive rounds: type {kind}") })
             }
-            Action::AddCash(dollars) => {
-                let mut at = CASH_AT.load(Relaxed);
-                if at == 0 || !cash_stack(self.base, at) {
-                    let stacks = cash_stacks(self.base);
-                    let listed: Vec<String> = stacks.iter().map(|(a, f)| format!("{a:#x} {} flags {f:#x}", read_u64(*a).unwrap_or(0))).collect();
-                    jot(format_args!("cash: {} stacks: {}", stacks.len(), listed.join(", ")));
-                    let marked: Vec<usize> = stacks.iter().filter(|(_, f)| f & 1 == 1).map(|(a, _)| *a).collect();
-                    at = match (stacks.len(), marked.len()) {
-                        (1, _) => stacks[0].0,
-                        (_, 1) => marked[0],
-                        (0, _) => return Err("no cash found".into()),
-                        _ => return Err(format!("{} cash stacks found, not sure which is yours", stacks.len())),
-                    };
-                    CASH_AT.store(at, Relaxed);
+            Action::SetCash(dollars) => {
+                let (cash, _) = self.money();
+                if cash.is_empty() {
+                    return Err("no cash found: the wallet is empty".into());
                 }
-                let had = read_u64(at).ok_or("cash unreadable")?;
-                let now = had.saturating_add_signed(i64::from(dollars)).min(CASH_MOST);
-                // SAFETY: the player's cash stack, checked by its key, type and vtable just now: a live object of
-                // the game's, its count a plain u64, written on the game's own thread.
-                unsafe { (at as *mut u64).write(now) };
-                Ok(format!("cash ${had} -> ${now}"))
+                Ok(format!("cash ${}", set_money(&cash, dollars)))
+            }
+            Action::SetBank(dollars) => {
+                let (_, bank) = self.money();
+                if bank.is_empty() {
+                    return Err("no bank money found".into());
+                }
+                Ok(format!("bank ${}", set_money(&bank, dollars)))
             }
             Action::GiveGun(n) => {
                 let (kind, name) = known_gun_types().get(n as usize).ok_or("no such gun (weapon-types.txt missing?)")?;
@@ -5167,6 +5216,24 @@ mod tests {
         set_online(true);
         assert!(refused(&[]) && !guarded(0x40000), "online: nothing kept");
         set_online(false);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn money_is_spread_over_its_stacks() {
+        let mut stacks = [320_995u64, 1_500_000, 1_000_000];
+        let counts: Vec<usize> = stacks.iter_mut().map(|s| s as *mut u64 as usize).collect();
+        let held = || counts.iter().map(|&at| read_u64(at).unwrap()).collect::<Vec<_>>();
+        assert_eq!(money_held(&counts), Some(2_820_995));
+        assert_eq!(set_money(&counts, 5_000_000), 5_000_000);
+        assert_eq!(held(), [2_500_000, 1_500_000, 1_000_000], "more: the first takes it");
+        assert_eq!(set_money(&counts, 1_200_000), 1_200_000);
+        assert_eq!(held(), [1, 199_999, 1_000_000], "less: taken from the first on");
+        assert_eq!(set_money(&counts, 0), 3);
+        assert_eq!(held(), [1, 1, 1], "a dollar each at least");
+        assert_eq!(set_money(&counts, u64::MAX), MONEY_MOST);
+        assert_eq!(money_held(&counts), Some(MONEY_MOST));
+        assert_eq!(money_held(&[]), None);
     }
 
     #[test]

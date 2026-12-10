@@ -61,8 +61,10 @@ pub enum Ask {
     Gravity(i32),
     /// Every bullet of the player's sets off an explosion of this type where it lands; below 0, none.
     ExplosiveRounds(i32),
-    /// This many dollars added to the player's cash.
-    AddCash(i32),
+    /// The player's cash on hand made this many dollars.
+    SetCash(u64),
+    /// The bank balance made this many dollars.
+    SetBank(u64),
     /// The gun at this place in [`Status::guns`] given now, bought from nowhere.
     GiveGun(u32),
     /// A change of clothes (a Trainer addon): 0 strip, 1 wear the item of [`Status::outfits`] given, 2 the
@@ -77,6 +79,9 @@ pub struct Status {
     pub clock: Option<(i32, i32)>,
     pub weather: Option<String>,
     pub wanted: Option<i32>,
+    /// The player's cash on hand and the bank balance, in dollars.
+    pub cash: Option<u64>,
+    pub bank: Option<u64>,
     /// The game's vehicles by name, empty where it has none; [`Ask::Model`] counts in this order.
     pub vehicles: Vec<String>,
     pub last_vehicle: Option<usize>,
@@ -165,6 +170,9 @@ enum Slider {
     Gravity,
     /// The type of explosion explosive rounds set off.
     Explosion,
+    /// Money as the game has it: a number typed is set as it is typed.
+    Cash,
+    Bank,
 }
 
 /// A list the menu opens to pick from: every item, scrolled, and narrowed by what is typed.
@@ -267,6 +275,19 @@ fn number_char(vk: u16) -> Option<char> {
         0xBE | 0x6E => Some('.'),
         _ => None,
     }
+}
+
+/// Dollars as the game writes them: `$1,234,567`.
+fn dollars(amount: u64) -> String {
+    let digits = amount.to_string();
+    let mut out = String::from("$");
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// A typed gravity number (metres a second squared) in tenths: `None` when it is not a number.
@@ -384,9 +405,8 @@ const PAGES: &[(&str, &[Line])] = &[
             Line::Toggle("Invulnerable", Flag::Invulnerable),
             Line::Toggle("Infinite stamina", Flag::InfiniteStamina),
             Line::Toggle("Infinite focus", Flag::InfiniteFocus),
-            Line::Do("Add $10,000", Ask::AddCash(10_000)),
-            Line::Do("Add $100,000", Ask::AddCash(100_000)),
-            Line::Do("Add $1,000,000", Ask::AddCash(1_000_000)),
+            Line::Slider("Cash", Slider::Cash),
+            Line::Slider("Bank", Slider::Bank),
         ],
     ),
     (
@@ -862,6 +882,8 @@ struct Trainer {
     gravity: i32,
     /// A gravity number being typed on its line, set with Enter.
     gravity_typing: Option<String>,
+    /// An amount being typed on a money line.
+    money_typing: Option<String>,
     /// The explosion type picked, in the game's own numbering.
     explosion: i32,
     /// The list open over the page, if one is.
@@ -903,6 +925,7 @@ impl Trainer {
             weather: 0,
             gravity: GRAVITY_NORMAL,
             gravity_typing: None,
+            money_typing: None,
             explosion: 0,
             picking: None,
             restored: false,
@@ -1040,6 +1063,11 @@ impl Trainer {
                 None => format!("{:.1} m/s2", f64::from(self.gravity) / 10.0),
             },
             Slider::Explosion => format!("type {}", self.explosion),
+            Slider::Cash | Slider::Bank => match (&self.money_typing, if slider == Slider::Cash { status.cash } else { status.bank }) {
+                (Some(typed), _) => format!("{}_", dollars(typed.parse().unwrap_or(0))),
+                (None, Some(now)) => dollars(now),
+                (None, None) => "\u{2014}".to_owned(),
+            },
         }
     }
 
@@ -1271,6 +1299,8 @@ impl Trainer {
                     }
                 }
             }
+            // Enter ends a typed amount, which was set as it was typed.
+            Slider::Cash | Slider::Bank => self.money_typing = None,
         }
     }
 
@@ -1338,8 +1368,28 @@ impl Trainer {
                     _ => {}
                 }
             }
+            // On a money line: digits type an amount, set as it is typed; Backspace takes one back.
+            if let Line::Slider(_, s @ (Slider::Cash | Slider::Bank)) = line {
+                let digit = number_char(vk).filter(char::is_ascii_digit);
+                if digit.is_some() || (vk == VK_BACK && self.money_typing.is_some()) {
+                    let mut typed = self.money_typing.take().unwrap_or_default();
+                    match digit {
+                        Some(c) if typed.len() < 9 => typed.push(c),
+                        Some(_) => {}
+                        None => {
+                            typed.pop();
+                        }
+                    }
+                    if let Ok(amount) = typed.parse() {
+                        Self::ask(if s == Slider::Cash { Ask::SetCash(amount) } else { Ask::SetBank(amount) });
+                    }
+                    self.money_typing = (!typed.is_empty()).then_some(typed);
+                    continue;
+                }
+            }
             if matches!(vk, VK_UP | VK_DOWN) {
                 self.gravity_typing = None;
+                self.money_typing = None;
             }
             match vk {
                 VK_UP => self.at = (self.at + lines.len() - 1) % lines.len(),
@@ -1380,6 +1430,9 @@ mod tests {
     /// A typed gravity number is read whatever its size or sign, in tenths; the number keys type it.
     #[test]
     fn typed_gravity_reads_any_number() {
+        assert_eq!(dollars(0), "$0");
+        assert_eq!(dollars(17_517), "$17,517");
+        assert_eq!(dollars(998_820_995), "$998,820,995");
         assert_eq!(gravity_typed("9.8"), Some(98));
         assert_eq!(gravity_typed("-25"), Some(-250));
         assert_eq!(gravity_typed("0"), Some(0));
