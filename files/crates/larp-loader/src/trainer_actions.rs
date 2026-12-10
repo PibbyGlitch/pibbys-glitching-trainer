@@ -450,6 +450,8 @@ pub enum Action {
     InfiniteAmmo(bool),
     /// The player's stamina kept full while on.
     InfiniteStamina(bool),
+    /// The player's focus kept full while on.
+    InfiniteFocus(bool),
     /// The locked cars near the player unlocked while on, as the game's key cloner opens one.
     KeyCloner(bool),
     /// One of the title's nine vehicle cheats (0 to 8), in front of the player.
@@ -631,6 +633,7 @@ static HEALTH_UPDATE: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomic
 static HEALTH_REFILL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static NEVER_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static INFINITE_STAMINA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static INFINITE_FOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The console layer tells the title it can reach the internet: the menu does nothing (single player only).
 static ONLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
@@ -1270,6 +1273,18 @@ impl Game {
         let most = read_u32(part + STAMINA_MOST_AT).map(f32::from_bits)?;
         let now = read_u32(part + STAMINA_AT).map(f32::from_bits)?;
         (most > 1.0 && most < 10_000.0 && now >= 0.0 && now <= most).then_some((part + STAMINA_AT, most))
+    }
+
+    /// Where the player's focus is and the most it holds, when the meter reads as one.
+    fn focus(&self) -> Option<(usize, f32)> {
+        let part = component(self.base, read_u32(self.ped()? + 0x9c)?, FOCUS_COMPONENT)?;
+        let meter = read_u64(part + FOCUS_METER_AT)? as usize;
+        if meter < 0x10000 || read_u64(meter + FOCUS_SELF_AT)? as usize != meter {
+            return None;
+        }
+        let most = read_u32(meter + FOCUS_MOST_AT).map(f32::from_bits)?;
+        let now = read_u32(meter + FOCUS_AT).map(f32::from_bits)?;
+        (most > 1.0 && most < 10_000.0 && now >= 0.0 && now <= most).then_some((meter + FOCUS_AT, most))
     }
 
     /// Hour, minute, second.
@@ -2395,6 +2410,11 @@ impl Game {
                 INFINITE_STAMINA.store(on, Relaxed);
                 Ok(if on { "infinite stamina: on" } else { "infinite stamina: off" }.into())
             }
+            Action::InfiniteFocus(on) => {
+                self.focus().ok_or("the player's focus was not found")?;
+                INFINITE_FOCUS.store(on, Relaxed);
+                Ok(if on { "infinite focus: on" } else { "infinite focus: off" }.into())
+            }
             Action::VehicleInvulnerable(on) => {
                 self.function(VEHICLE_REPAIR).ok_or("not found in this game build")?;
                 VEHICLE_INVULNERABLE.store(on, Relaxed);
@@ -2778,6 +2798,12 @@ impl Game {
             // SAFETY: the player's stamina, a float just read at this address.
             unsafe { (at as *mut f32).write_unaligned(most) };
         }
+        if INFINITE_FOCUS.load(Relaxed)
+            && let Some((at, most)) = self.focus()
+        {
+            // SAFETY: the player's focus, a float just read at this address.
+            unsafe { (at as *mut f32).write_unaligned(most) };
+        }
         // A vehicle whose model is loading.
         // SAFETY: forwarded from this function's contract.
         unsafe { self.vehicle_wait() };
@@ -2943,6 +2969,7 @@ fn refused(asked: &[Action]) -> bool {
     IMPACTS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     NEVER_WANTED.store(false, Relaxed);
     INFINITE_STAMINA.store(false, Relaxed);
+    INFINITE_FOCUS.store(false, Relaxed);
     INVULNERABLE.store(false, Relaxed);
     PLAYER_HEALTH.store(0, Relaxed);
     VEHICLE_INVULNERABLE.store(false, Relaxed);
@@ -2970,6 +2997,7 @@ fn work_waits(frame: u64) -> bool {
         || (frame.is_multiple_of(30) && GRAVITY_KEPT.load(Relaxed) != i32::MIN)
         || INVULNERABLE.load(Relaxed)
         || INFINITE_STAMINA.load(Relaxed)
+        || INFINITE_FOCUS.load(Relaxed)
         || VEHICLE_INVULNERABLE.load(Relaxed)
         || (frame.is_multiple_of(30) && NEVER_WANTED.load(Relaxed))
         || IMPACTS.try_lock().is_ok_and(|i| !i.is_empty())
@@ -4452,6 +4480,14 @@ const ITEMS_COMPONENT: (u32, usize, usize, usize, usize, usize, usize) = (0x6_00
 /// and came back): `+0x50` the most it holds, `+0x58` what is left.
 const STAMINA_COMPONENT: (u32, usize, usize, usize, usize, usize, usize) = (0x6_0000, 0xabb_eecc, 0xabb_eed8, 0x44, 0xabb_eee8, 0x440, 0x448);
 const STAMINA_MOST_AT: usize = 0x50;
+/// The ped component whose `+0x70` points at the player's focus meter (found 2026-12-10 by comparing the
+/// game's memory with focus full, empty, full and empty: 20 when full, climbing back at about 0.2 a
+/// second). The meter: `+0x18` its own address, `+0x44` the most it holds, `+0x48` what is left.
+const FOCUS_COMPONENT: (u32, usize, usize, usize, usize, usize, usize) = (0x6_0000, 0xabb_eecc, 0xabb_eed8, 0x41, 0xabb_eee8, 0x410, 0x418);
+const FOCUS_METER_AT: usize = 0x70;
+const FOCUS_SELF_AT: usize = 0x18;
+const FOCUS_MOST_AT: usize = 0x44;
+const FOCUS_AT: usize = 0x48;
 const STAMINA_AT: usize = 0x58;
 const ITEM_GROUP_BYTES: usize = 0x190;
 /// The item table: `[image + this]`, `+0x58` rows of 0x68 bytes sorted by their `u32` key, `+0x60` their count

@@ -31,6 +31,7 @@ pub enum Ask {
     Invulnerable(bool),
     InfiniteAmmo(bool),
     InfiniteStamina(bool),
+    InfiniteFocus(bool),
     /// The locked cars near the player unlocked while on.
     KeyCloner(bool),
     Vehicle(u32),
@@ -149,6 +150,7 @@ enum Flag {
     Invulnerable,
     InfiniteAmmo,
     InfiniteStamina,
+    InfiniteFocus,
     KeyCloner,
     VehicleInvulnerable,
     ClockPaused,
@@ -282,12 +284,13 @@ fn gravity_typed(typed: &str) -> Option<i32> {
 }
 
 /// The toggles kept on from one start to the next, as the toggles file names them.
-const KEPT: [(&str, Flag); 5] = [
+const KEPT: [(&str, Flag); 6] = [
     ("invulnerable", Flag::Invulnerable),
     ("never wanted", Flag::NeverWanted),
     ("indestructible vehicle", Flag::VehicleInvulnerable),
     ("infinite ammo", Flag::InfiniteAmmo),
     ("infinite stamina", Flag::InfiniteStamina),
+    ("infinite focus", Flag::InfiniteFocus),
 ];
 /// The driving boost's levels, as `larp_loader::trainer_addons` has them.
 const DRIVE_BOOST_LEVELS: i32 = 5;
@@ -390,6 +393,7 @@ const PAGES: &[(&str, &[Line])] = &[
             Line::Do("Heal and armour", Ask::Heal),
             Line::Toggle("Invulnerable", Flag::Invulnerable),
             Line::Toggle("Infinite stamina", Flag::InfiniteStamina),
+            Line::Toggle("Infinite focus", Flag::InfiniteFocus),
             Line::Do("Add $10,000", Ask::AddCash(10_000)),
             Line::Do("Add $100,000", Ask::AddCash(100_000)),
             Line::Do("Add $1,000,000", Ask::AddCash(1_000_000)),
@@ -866,6 +870,7 @@ struct Trainer {
     never_wanted: bool,
     infinite_ammo: bool,
     infinite_stamina: bool,
+    infinite_focus: bool,
     key_cloner: bool,
     invulnerable: bool,
     vehicle_invulnerable: bool,
@@ -912,6 +917,7 @@ impl Trainer {
             never_wanted: false,
             infinite_ammo: false,
             infinite_stamina: false,
+            infinite_focus: false,
             key_cloner: false,
             invulnerable: false,
             vehicle_invulnerable: false,
@@ -957,6 +963,7 @@ impl Trainer {
             Flag::Invulnerable => self.invulnerable,
             Flag::InfiniteAmmo => self.infinite_ammo,
             Flag::InfiniteStamina => self.infinite_stamina,
+            Flag::InfiniteFocus => self.infinite_focus,
             Flag::KeyCloner => self.key_cloner,
             Flag::VehicleInvulnerable => self.vehicle_invulnerable,
             Flag::ClockPaused => self.clock_paused,
@@ -984,6 +991,10 @@ impl Trainer {
             Flag::InfiniteStamina => {
                 self.infinite_stamina = !self.infinite_stamina;
                 Self::ask(Ask::InfiniteStamina(self.infinite_stamina));
+            }
+            Flag::InfiniteFocus => {
+                self.infinite_focus = !self.infinite_focus;
+                Self::ask(Ask::InfiniteFocus(self.infinite_focus));
             }
             Flag::KeyCloner => {
                 self.key_cloner = !self.key_cloner;
