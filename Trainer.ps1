@@ -1,7 +1,9 @@
 # Pibby Trainer: puts the trainer into a larp folder, updates larp, or copies trainer edits back here.
 #   -Do install   copy files\ into larp and add the hook lines (hooks.patch); safe to run again
-#   -Do update    take the trainer out, pull larp's newest release, put the trainer back
-#   -Do update-trainer   take the trainer out, pull the trainer's newest version, put it in
+#   -Do update    take the trainer out, pull larp's newest release, put the trainer back; when the hook lines
+#                 do not fit the newest larp, nothing is changed
+#   -Do update-trainer   take the trainer out, pull the trainer's newest version, put it in (updating larp too
+#                 when the new trainer needs it); when it fits no larp there is, the old trainer stays
 #   -Do export    copy the trainer's files and hook lines from larp back into this folder
 #   -Larp <path>  the larp folder (default: the folder this one is in, Larp\trainer)
 # larp's git is told to ignore this folder and the trainer's files (.git\info\exclude, never committed).
@@ -55,6 +57,23 @@ function Hide {
     $want = @(('/' + (Split-Path $PSScriptRoot -Leaf) + '/'), '/game-dir.txt', '/D3D12/', '/dlss/', '/Play-Test.exe') + (Ours | ForEach-Object { '/' + ($_ -replace '\\', '/') })
     $missing = $want | Where-Object { $have -notcontains $_ }
     if ($missing) { Add-Content $exclude $missing }
+}
+
+# Whether the hook lines fit larp as it is at $rev, tried on a spare index: larp's files are not touched.
+function Fits($rev) {
+    $env:GIT_INDEX_FILE = Join-Path $env:TEMP 'pibby-trainer-index'
+    git -C $Larp read-tree $rev | Out-Null
+    git -C $Larp apply --cached --check $patch 2>$null
+    $fits = $LASTEXITCODE -eq 0
+    Remove-Item $env:GIT_INDEX_FILE -ErrorAction SilentlyContinue
+    Remove-Item Env:GIT_INDEX_FILE
+    return $fits
+}
+
+# larp's newest commit on the branch it follows, fetched now; nothing when there is none to reach.
+function Newest {
+    git -C $Larp fetch --quiet
+    if ($LASTEXITCODE -eq 0) { git -C $Larp rev-parse --verify --quiet '@{u}' }
 }
 
 function TakeOut {
@@ -173,17 +192,40 @@ switch ($Do) {
     }
     'update-trainer' {
         TakeOut
+        $before = git -C $PSScriptRoot rev-parse HEAD
         git -C $PSScriptRoot pull --ff-only
         $pulled = $LASTEXITCODE -eq 0
+        $larpToo = $false
+        if ($pulled -and -not (Fits 'HEAD')) {
+            $new = Newest
+            if ($new -and (Fits $new)) {
+                git -C $Larp merge --ff-only --quiet $new
+                $larpToo = $LASTEXITCODE -eq 0
+            }
+            if (-not $larpToo) {
+                git -C $PSScriptRoot reset --keep --quiet $before
+                Install
+                Finish "The newest trainer does not fit this larp or larp's newest. The trainer you had is back in; nothing else was changed." 1
+            }
+        }
         Install
         if (-not $pulled) { Finish 'The trainer could not update (see above). The version you had is back in.' 1 }
-        Finish "Trainer updated to $(git -C $PSScriptRoot log --oneline -1). Run Build.cmd in $Larp." 0
+        $also = if ($larpToo) { " and larp to $(git -C $Larp log --oneline -1), which it needs" } else { '' }
+        Finish "Trainer updated to $(git -C $PSScriptRoot log --oneline -1)$also. Run Build.cmd in $Larp." 0
     }
     'update' {
+        if (-not (Unchanged)) { Finish 'The trainer in larp has edits not saved here. Run Export.cmd first. Nothing was changed.' 1 }
+        $new = Newest
+        if (-not $new) { Finish 'larp could not look for updates (see above). Nothing was changed.' 1 }
+        if ($new -eq (git -C $Larp rev-parse HEAD)) { Finish 'larp is already the newest. Nothing was changed.' 0 }
+        if (-not (Fits $new)) {
+            Finish "larp's newest version changed where the trainer hooks in, so the trainer needs a new version first. Nothing was changed: larp and the trainer are as they were, and Build.cmd and Play-Test.cmd still work. Try Update-Trainer.cmd; it updates larp too once a trainer that fits is out." 1
+        }
         TakeOut
-        git -C $Larp pull --ff-only
-        if ($LASTEXITCODE -ne 0) { Finish 'larp could not update (see above). The trainer is out; run Install.cmd to put it back.' 1 }
+        git -C $Larp merge --ff-only --quiet $new
+        $merged = $LASTEXITCODE -eq 0
         Install
+        if (-not $merged) { Finish 'larp could not update (see above). The trainer is back in the larp you had.' 1 }
         Finish "larp updated to $(git -C $Larp log --oneline -1) and the trainer put back. Run Build.cmd in $Larp." 0
     }
     'export' {

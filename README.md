@@ -42,7 +42,8 @@ Close the game first, then build again afterwards with `Larp\Build.cmd`.
 
 - **New trainer version:** run `Update-Trainer.cmd`.
 - **New larp version:** run `Update-Larp.cmd`. It takes the trainer out, updates
-  larp and puts the trainer back.
+  larp and puts the trainer back. If the newest larp does not fit this trainer
+  yet, it says so and changes nothing, so your build keeps working.
 
 ## Good to know
 
@@ -74,8 +75,9 @@ files: under 200 added lines across ten files. It
   entry.
 
 `Install.cmd` copies the files and applies the patch. `Update-Larp.cmd`
-reverses both, pulls larp, and applies them again; if larp changed the patched
-lines it stops and changes nothing.
+first tries the patch against larp's newest commit on a spare index. If it
+fits, it reverses both, moves larp forward, and applies them again; if larp
+changed the patched lines it stops before touching anything.
 
 ### Into the game
 
