@@ -72,10 +72,11 @@ both, updates larp, and applies them again. If a new larp release changed the
 lines the patch touches, the update stops and changes nothing, and the patch
 needs adjusting for that release.
 
-In game, the trainer finds the functions it needs by searching the game's code
-for known byte patterns, so it does not rely on fixed addresses. A menu choice
-is queued and carried out on the game's own thread. If a pattern is not found
-in your game build, that option reports it instead of guessing.
+In game, the trainer finds the functions it needs either by searching the
+game's code for known byte patterns or by checking the first bytes at a known
+place before using it. A menu choice is queued and carried out on the game's
+own thread. If something is not where it should be in your game build, that
+option says so instead of guessing.
 
 larp's git never sees any of this: the installer lists the trainer's files in
 larp's local exclude file, which is never committed.
