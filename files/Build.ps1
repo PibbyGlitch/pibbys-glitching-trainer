@@ -1,11 +1,11 @@
-# Pibbys Glitching Trainer: builds the release exe (cargo package `larp`) with one progress line.
+# Pibby Trainer: builds the release exe (cargo package `larp`) with one progress line.
 # Build.cmd runs this. The game must be closed: a running larp.exe is locked.
 #   -Demo      fake build, nothing is compiled (-DemoFail: a failed one)
 #   -NoPause   no keypress at the end
 param([switch]$NoPause, [switch]$Demo, [switch]$DemoFail)
 
 $ErrorActionPreference = 'Stop'
-$name = 'Pibbys Glitching Trainer'
+$name = 'Pibby Trainer'
 $isDemo = $Demo -or $DemoFail
 $root = $PSScriptRoot
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }

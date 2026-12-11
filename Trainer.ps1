@@ -1,4 +1,4 @@
-# Pibbys Glitching Trainer: puts the trainer into a larp folder, updates larp, or copies trainer edits back here.
+# Pibby Trainer: puts the trainer into a larp folder, updates larp, or copies trainer edits back here.
 #   -Do install   copy files\ into larp and add the hook lines (hooks.patch); safe to run again
 #   -Do update    take the trainer out, pull larp's newest release, put the trainer back
 #   -Do update-trainer   take the trainer out, pull the trainer's newest version, put it in

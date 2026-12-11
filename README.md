@@ -1,4 +1,4 @@
-# Pibbys Glitching Trainer
+# Pibby Trainer
 
 A trainer for **larp** (https://github.com/larpcity/larp): an F4 menu with
 player, weapons, police, vehicles, clothing, teleport, time and weather, and
