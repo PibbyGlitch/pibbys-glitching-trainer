@@ -1,8 +1,8 @@
 diff --git a/apps/larp/src/run.rs b/apps/larp/src/run.rs
-index 7ef2d19b..9acc8455 100644
+index 310c5405..181aaf02 100644
 --- a/apps/larp/src/run.rs
 +++ b/apps/larp/src/run.rs
-@@ -274,6 +274,22 @@ pub fn run(
+@@ -297,6 +297,22 @@ pub fn run(
      // Keyboard driving and the vehicle camera auto-center switch (both opt-in).
      // SAFETY: the mapped title image; no title thread runs yet.
      unsafe { larp_hle::vehicle::install(&hash, image.base()) };
@@ -25,7 +25,7 @@ index 7ef2d19b..9acc8455 100644
      let late = LateDlls {
          host: resolver.host.clone(),
          title_dir: title_dir.to_owned(),
-@@ -1081,3 +1097,63 @@ mod quiet_title_watchdog_tests {
+@@ -1208,3 +1224,63 @@ mod quiet_title_watchdog_tests {
          assert!(finished.load(Ordering::Acquire));
      }
  }
@@ -103,10 +103,10 @@ index a5fa043f..e9ddf1a2 100644
      "Win32_Devices_Display",
      "Win32_Graphics_Direct3D",
 diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
-index c3ba86ff..c34406bc 100644
+index 0bf0ac85..cc2a25bc 100644
 --- a/crates/larp-gpu/src/lib.rs
 +++ b/crates/larp-gpu/src/lib.rs
-@@ -94,6 +94,7 @@ pub mod list;
+@@ -95,6 +95,7 @@ pub mod list;
  #[cfg(feature = "diagnostics")]
  mod loopreport;
  pub mod object;
@@ -115,7 +115,7 @@ index c3ba86ff..c34406bc 100644
  mod output_mode;
  pub mod pipeline;
 diff --git a/crates/larp-gpu/src/overlay.rs b/crates/larp-gpu/src/overlay.rs
-index 98a15af7..15a85735 100644
+index babfbb18..92b058dc 100644
 --- a/crates/larp-gpu/src/overlay.rs
 +++ b/crates/larp-gpu/src/overlay.rs
 @@ -144,15 +144,17 @@ impl Panel {
@@ -171,16 +171,16 @@ index 98a15af7..15a85735 100644
  /// Shows in the corner, from the next present on, the picture `painter` paints.
  pub(crate) fn show_painted_in_corner(painter: Painter) {
      put_content(Place::Corner, Content::Painted(painter));
-@@ -912,7 +931,7 @@ mod copy {
+@@ -978,7 +997,7 @@ mod copy {
      use windows::Win32::Graphics::Direct3D12::*;
      use windows::Win32::Graphics::Dxgi::Common::*;
  
 -    use super::{Look, PLACES, Panel, Place, SLOTS, Texel, encode, picture, raster, scale, size, squeeze, squeeze_of};
 +    use super::{Look, PLACES, Panel, Place, SLOTS, Texel, encode, left_margin, picture, raster, scale, size, squeeze, squeeze_of};
  
-     /// A place's drawn panel: an upload buffer laid out as a texture of the
-     /// back buffer's format, for one output, and the number of the panel in
-@@ -945,7 +964,7 @@ mod copy {
+     /// A reusable upload buffer with its persistent CPU mapping.
+     /// Safe to overwrite only when `Arc::strong_count == 1` (no in-flight
+@@ -1080,7 +1099,7 @@ mod copy {
          ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)
      }
  
@@ -189,8 +189,8 @@ index 98a15af7..15a85735 100644
  
      fn texel(format: DXGI_FORMAT) -> Option<Texel> {
          Some(match format {
-@@ -1001,7 +1020,7 @@ mod copy {
-         let (fx, fy) = (sq.0 as f32 / 4096.0, sq.1 as f32 / 4096.0);
+@@ -1144,7 +1163,7 @@ mod copy {
+         let can_blend = super::blend::ready(host, format);
          let draw = |panel: &Panel| {
              let (picture, inset) = match place {
 -                Place::Middle => {
@@ -198,7 +198,7 @@ index 98a15af7..15a85735 100644
                      let s = scale(panel, width, height);
                      (s > 0).then_some(())?;
                      (raster(panel, Look::menu(s)), 0)
-@@ -1071,6 +1090,7 @@ mod copy {
+@@ -1216,6 +1235,7 @@ mod copy {
              Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
              Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
              Place::Top => ((width - f.Width) / 2, inset),
@@ -206,8 +206,8 @@ index 98a15af7..15a85735 100644
          };
          let from = D3D12_TEXTURE_COPY_LOCATION {
              // SAFETY: a borrowed pointer the location never releases.
-@@ -1091,7 +1111,7 @@ mod copy {
-         Some(buffer.clone())
+@@ -1236,7 +1256,7 @@ mod copy {
+         Some(Held(Arc::clone(slot)))
      }
  
 -    /// The painted picture in `d`, blended over the middle of the output.
@@ -215,19 +215,19 @@ index 98a15af7..15a85735 100644
      fn blended(
          host: &crate::host::Host,
          list: &ID3D12GraphicsCommandList,
-@@ -1109,6 +1129,7 @@ mod copy {
+@@ -1254,6 +1274,7 @@ mod copy {
          }
          let at = match place {
              Place::Corner => super::panels::place((f.Width, f.Height), (width, height), (14 * height).div_ceil(941)),
 +            Place::Left => (left_margin(height).min(width - f.Width), left_margin(height).min(height - f.Height)),
              _ => ((width - f.Width) / 2, (height - f.Height) / 2),
          };
-         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
+         super::blend::draw(host, list, back, format, (width, height), &slot.resource, f.RowPitch, at, (f.Width, f.Height))
 diff --git a/crates/larp-hle/src/lib.rs b/crates/larp-hle/src/lib.rs
-index b8c256e7..f24d0db6 100644
+index 5d2b4688..639abd20 100644
 --- a/crates/larp-hle/src/lib.rs
 +++ b/crates/larp-hle/src/lib.rs
-@@ -44,6 +44,7 @@ pub mod vehicle;
+@@ -45,6 +45,7 @@ pub mod vehicle;
  pub use host::HostPolicy;
  pub use registry::{HleExport, HleModule, registry};
  pub use larp_gpu::bvh;
@@ -236,10 +236,10 @@ index b8c256e7..f24d0db6 100644
  pub use larp_gpu::cardzones;
  pub use larp_gpu::dlss;
 diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
-index 1d222b25..91cc6411 100644
+index 819224db..adfe4c42 100644
 --- a/crates/larp-hle/src/modules/gameinput.rs
 +++ b/crates/larp-hle/src/modules/gameinput.rs
-@@ -951,7 +951,7 @@ impl Hub {
+@@ -1068,7 +1068,7 @@ impl Hub {
          let keys = perf_key(keys);
          // Neutralise mapped mouse buttons as well as host keys/pads while
          // the settings overlay or pipeline prewarm owns input.
@@ -249,10 +249,10 @@ index 1d222b25..91cc6411 100644
          stats::polled();
          self.deliver(events);
 diff --git a/crates/larp-hle/src/settings/menu.rs b/crates/larp-hle/src/settings/menu.rs
-index 14b7db33..18c4e6ff 100644
+index 1dca27f6..fd6ae188 100644
 --- a/crates/larp-hle/src/settings/menu.rs
 +++ b/crates/larp-hle/src/settings/menu.rs
-@@ -294,7 +294,7 @@ pub(super) fn pick(index: usize) -> Pick {
+@@ -296,7 +296,7 @@ pub(super) fn pick(index: usize) -> Pick {
  
  /// Whether the menu is shown (the map's mouse stays out of the way while it is).
  pub fn is_open() -> bool {
