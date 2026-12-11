@@ -46,6 +46,8 @@ pub enum Ask {
     WeatherFreeze,
     WeatherFree,
     TeleportMap,
+    /// One of the six places of the No Paws Clause event.
+    TeleportSpot(usize),
     /// Whether a changed gravity pulls on the player too.
     GravityOnPlayer(bool),
     /// Traffic driving its fastest while on.
@@ -439,6 +441,12 @@ const PAGES: &[(&str, &[Line])] = &[
         "Teleport",
         &[
             Line::Do("To map cursor or marker", Ask::TeleportMap),
+            Line::Do("Chase spot 1", Ask::TeleportSpot(0)),
+            Line::Do("Chase spot 2", Ask::TeleportSpot(1)),
+            Line::Do("Chase spot 3", Ask::TeleportSpot(2)),
+            Line::Do("Chase spot 4", Ask::TeleportSpot(3)),
+            Line::Do("Chase spot 5", Ask::TeleportSpot(4)),
+            Line::Do("Chase spot 6", Ask::TeleportSpot(5)),
         ],
     ),
     (

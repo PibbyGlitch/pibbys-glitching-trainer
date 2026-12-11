@@ -494,6 +494,8 @@ pub enum Action {
     SlipperyCars(bool),
     /// The player put where the map's cursor was last (a marker placed puts the cursor on it).
     TeleportMap,
+    /// The player put at this one of [`crate::trainer_addons::CHASE_SPOTS`].
+    TeleportSpot(usize),
     /// The two full peds nearest the player made to fight each other (a test of the riot's call).
     Brawl,
     /// Everything the menu knows of the game, with every list and address, written to `trainer-report.txt`
@@ -2558,8 +2560,11 @@ impl Game {
                 unsafe { self.teleport(to) }?;
                 Ok(format!("teleported {metres} m ahead"))
             }
-            Action::TeleportMap => {
-                let at = crate::trainer_addons::map_place(self.base)?;
+            Action::TeleportMap | Action::TeleportSpot(_) => {
+                let at = match action {
+                    Action::TeleportSpot(i) => *crate::trainer_addons::CHASE_SPOTS.get(i).ok_or("no such spot")?,
+                    _ => crate::trainer_addons::map_place(self.base)?,
+                };
                 let to = [at[0], at[1], at[2] + crate::trainer_addons::TRAVEL_ABOVE];
                 // SAFETY: forwarded from this function's contract.
                 let landed = unsafe { self.land(to) }?;
@@ -2571,7 +2576,7 @@ impl Game {
                     *guard = Some((until, before));
                 }
                 let how = if landed { "" } else { ": held above it until the ground loads" };
-                Ok(format!("teleported to the map's cursor ({:.0}, {:.0}){how}", to[0], to[1]))
+                Ok(format!("teleported to ({:.0}, {:.0}){how}", to[0], to[1]))
             }
             // SAFETY: forwarded from this function's contract.
             Action::Brawl => unsafe { self.brawl() },

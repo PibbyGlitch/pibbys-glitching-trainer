@@ -157,6 +157,15 @@ const MAP_POINTED_AT: usize = 0x430;
 /// How far above the map's height (m) the player is held while a place loads, how many times at most the
 /// ground is looked for there, and the frames between.
 pub const TRAVEL_ABOVE: f32 = 80.0;
+/// The six places the game keeps for its No Paws Clause event (read from the running game 2026-12-10).
+pub const CHASE_SPOTS: [[f32; 3]; 6] = [
+    [-1405.7, 770.1, 4.1],
+    [-1950.8, -1976.2, 4.5],
+    [1841.9, -13.2, 2.6],
+    [-329.0, 1745.0, 3.1],
+    [-571.5, 1153.5, 1.9],
+    [-2269.5, 417.8, 3.3],
+];
 const TRAVEL_TIMES: u32 = 20;
 const TRAVEL_EVERY: u32 = 30;
 /// How long after it is let go the player is kept from harm: the fall.
