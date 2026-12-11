@@ -56,27 +56,70 @@ Close the game first, then build again afterwards with `Larp\Build.cmd`.
 
 ## How it hooks in
 
-The trainer is two things: its own files, and a small patch to larp.
+Two layers: a patch that wires the trainer into larp, and hooks the trainer
+places in the game's code at start-up.
 
-- **Its own files** (`files\`) are copied into larp as they are: the F4 menu,
-  the code that carries out each menu action, the add-ons, and the build and
-  play scripts.
-- **The patch** (`hooks.patch`, under 200 added lines across about ten larp
-  files) is where larp is told the trainer exists. It starts the trainer when
-  the game loads, lets larp's overlay draw the menu, passes each menu choice
-  on to the game, and extends larp's call hooks so the trainer can step in at
-  a few of the game's own function calls.
+### Into larp
 
-`Install.cmd` copies the files and applies the patch. `Update-Larp.cmd` undoes
-both, updates larp, and applies them again. If a new larp release changed the
-lines the patch touches, the update stops and changes nothing, and the patch
-needs adjusting for that release.
+`files\` holds the trainer's own source (the menu in `larp-gpu`, the actions
+and add-ons in `larp-loader`). `hooks.patch` is the only change to larp's own
+files: under 200 added lines across ten files. It
 
-In game, the trainer finds the functions it needs either by searching the
-game's code for known byte patterns or by checking the first bytes at a known
-place before using it. A menu choice is queued and carried out on the game's
-own thread. If something is not where it should be in your game build, that
-option says so instead of guessing.
+- starts the trainer in `run.rs` once the game image is mapped and before any
+  game thread runs, when `LARP_TRAINER_MENU=1` (Play-Test.cmd sets it);
+- lets larp's overlay draw the menu and feed it keys;
+- maps each menu request to an action and queues it for the game's thread;
+- adds `hook_aligned` to larp's `callhook`, for hooking in the middle of a
+  function, where the stack is 16-byte aligned, as well as at a function's
+  entry.
+
+`Install.cmd` copies the files and applies the patch. `Update-Larp.cmd`
+reverses both, pulls larp, and applies them again; if larp changed the patched
+lines it stops and changes nothing.
+
+### Into the game
+
+larp runs the game's own x86-64 code natively in its process, so the trainer
+calls and patches that code directly. Nothing is injected from outside and no
+second process is involved.
+
+**Finding code.** Each place is named by a short byte pattern that must occur
+exactly once in the image's code, or by an offset whose first bytes are checked
+before use. A mismatch turns that one feature off and logs why; the rest still
+load.
+
+**The frame hook.** The game has a cheat system of its own: one function, run
+once a frame as a step of its update, reads the pad for cheat input. The single
+call to it is redirected to the trainer, which calls the original and then, if
+there is work, hands a closure to the game's own deferred-call queue, the one
+its cheats use. Every action therefore runs on the game's thread, at the point
+where the game runs its own cheats, never on a thread of the trainer's.
+
+**What an action does.** Three kinds:
+
+- *Calls the game's own functions* with the arguments the game passes them:
+  spawning a vehicle, setting time and weather, repairing, the purchase a gun
+  shop makes to give a gun.
+- *Hooks a game function* so its result changes while a toggle is on:
+
+  | Hook | Used for |
+  |---|---|
+  | health update, and the player's dying | Invulnerable, Indestructible vehicle |
+  | wanted level and wanted points setters (replaced), crime report | Never wanted |
+  | the call that records where a bullet landed | Explosive rounds |
+  | purchase charge and purchase grant | Giving a gun without paying |
+
+  An entry hook swaps the function's first instructions for a jump to a small
+  thunk, which saves the registers, runs the trainer's routine, restores them,
+  runs the displaced instructions and jumps back.
+- *Reads and writes game data* found through the player: stamina, and cash and
+  bank, which are item stacks in the save's inventory tree.
+
+**Status.** About twice a second the same frame work reads position, clock,
+weather, wanted level, cash and bank, and the menu shows that copy.
+
+**Single player only.** While larp reports the game as online, nothing asked is
+done and every toggle is switched off.
 
 larp's git never sees any of this: the installer lists the trainer's files in
 larp's local exclude file, which is never committed.
