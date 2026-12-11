@@ -483,6 +483,7 @@ const PAGES: &[(&str, &[Line])] = &[
             Line::Pick("Wear a suit or outfit", Pick::Outfit),
             Line::Do("Strip", Ask::Clothes(0, 0)),
             Line::Do("Clothes back", Ask::Clothes(2, 0)),
+            Line::Do("Log nearby clothes", Ask::Clothes(7, 0)),
         ],
     ),
     (
