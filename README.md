@@ -54,6 +54,32 @@ Close the game first, then build again afterwards with `Larp\Build.cmd`.
 - **Changing the trainer yourself:** edit it inside `Larp`, build, then run
   `Export.cmd` to copy your changes back here.
 
+## How it hooks in
+
+The trainer is two things: its own files, and a small patch to larp.
+
+- **Its own files** (`files\`) are copied into larp as they are: the F4 menu,
+  the code that carries out each menu action, the add-ons, and the build and
+  play scripts.
+- **The patch** (`hooks.patch`, under 200 added lines across about ten larp
+  files) is where larp is told the trainer exists. It starts the trainer when
+  the game loads, lets larp's overlay draw the menu, passes each menu choice
+  on to the game, and extends larp's call hooks so the trainer can step in at
+  a few of the game's own function calls.
+
+`Install.cmd` copies the files and applies the patch. `Update-Larp.cmd` undoes
+both, updates larp, and applies them again. If a new larp release changed the
+lines the patch touches, the update stops and changes nothing, and the patch
+needs adjusting for that release.
+
+In game, the trainer finds the functions it needs by searching the game's code
+for known byte patterns, so it does not rely on fixed addresses. A menu choice
+is queued and carried out on the game's own thread. If a pattern is not found
+in your game build, that option reports it instead of guessing.
+
+larp's git never sees any of this: the installer lists the trainer's files in
+larp's local exclude file, which is never committed.
+
 ## Credits and license
 
 Made for [larp](https://github.com/larpcity/larp) by gamingwithhomie and its
