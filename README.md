@@ -18,7 +18,8 @@ Studio C++ build tools (Rust's installer offers them).
 1. Open a terminal in your game folder and get larp and the trainer:
    ```
    git clone https://github.com/larpcity/larp Larp
-   git clone https://github.com/PibbyGlitch/pibbys-glitching-trainer Larp\trainer
+   cd Larp
+   git clone https://github.com/PibbyGlitch/trainer
    ```
 2. Run `Larp\trainer\Install.cmd`. It finds your game and downloads the
    Microsoft and NVIDIA files larp needs (about 100 MB, once).
